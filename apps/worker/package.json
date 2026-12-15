@@ -5,11 +5,14 @@
   "type": "module",
   "main": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./local-run": "./src/local-run.ts",
+    "./golden-eval": "./src/golden-eval.ts"
   },
   "scripts": {
     "dev": "trigger dev",
-    "deploy": "trigger deploy"
+    "deploy": "trigger deploy",
+    "golden:eval": "tsx scripts/golden-eval.ts"
   },
   "dependencies": {
     "@silmas/core": "workspace:*",
@@ -19,10 +22,12 @@
     "@silmas/recorder": "workspace:*",
     "@silmas/verify": "workspace:*",
     "@trigger.dev/sdk": "^4.9.8",
-    "yaml": "^2.9.1"
+    "yaml": "^2.9.1",
+    "@silmas/agents": "workspace:*",
+    "@silmas/analysis": "workspace:*",
+    "@silmas/github": "workspace:*"
   },
   "devDependencies": {
-    "@silmas/agents": "workspace:*",
     "@silmas/golden-api": "workspace:*",
     "ai": "^7.1.6"
   }

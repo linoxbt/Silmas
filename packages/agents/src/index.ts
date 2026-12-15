@@ -15,3 +15,4 @@ import type { PlanAgent } from "./types";
 export function planAgentFor(model: string): PlanAgent {
   return isReferenceModel(model) ? new ReferencePlanAgent() : new AiSdkPlanAgent();
 }
+export * from "./code-agent";

@@ -1,0 +1,26 @@
+{
+  "name": "@silmas/cli",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./client": "./src/client.ts"
+  },
+  "bin": {
+    "silmas": "./dist/silmas.mjs"
+  },
+  "scripts": {
+    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/silmas.mjs --banner:js=\"import{createRequire}from'module';const require=createRequire(import.meta.url);\" --external:@scalar/* --external:ai --external:@ai-sdk/*",
+    "silmas": "tsx src/bin.ts"
+  },
+  "dependencies": {
+    "@silmas/core": "workspace:*",
+    "@silmas/ingest": "workspace:*",
+    "@silmas/worker": "workspace:*"
+  },
+  "devDependencies": {
+    "@silmas/golden-api": "workspace:*"
+  }
+}

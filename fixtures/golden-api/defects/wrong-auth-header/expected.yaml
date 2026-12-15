@@ -6,3 +6,4 @@ passage:
   file: docs/authentication.md
   heading: Sending your key
   quote_contains: "X-Api-Key"
+affects_all: true   # every task authenticates; regressed_tasks are the ones the Phase 4 check samples

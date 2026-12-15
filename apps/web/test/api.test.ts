@@ -1,0 +1,98 @@
+import { afterAll, describe, expect, it } from "vitest";
+import { LocalKms, MemoryBlobStore, openSecret } from "@silmas/core";
+import { closeDb, eq, seedProject, testDb, webhookEndpoints } from "@silmas/db";
+import { GOLDEN_ROOT } from "@silmas/golden-api";
+import { createRun, createStageHandlers, directorySource, executeRun } from "@silmas/worker";
+import { createApi, issueApiToken } from "../src/server/api";
+
+const db = testDb();
+afterAll(() => closeDb(db));
+
+describe("phase 7: REST API v1", () => {
+  it("serves projects, runs, findings, trials, transcripts, tasks, feedback and webhooks with tenancy checks", async () => {
+    const { orgId, project } = await seedProject(db, "golden");
+    const blobs = new MemoryBlobStore();
+    const kms = new LocalKms("test-master-key");
+    const queued: string[] = [];
+    const api = createApi({ db, blobs, kms, enqueueRun: async (id) => void queued.push(id), urlSigningKey: "k", baseUrl: "https://silmas.test" });
+    const token = await issueApiToken(db, orgId);
+    const call = (method: string, path: string, body?: unknown, tok = token) =>
+      api(new Request(`https://silmas.test${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }));
+
+    expect((await api(new Request("https://silmas.test/v1/runs/x"))).status).toBe(401);
+    expect((await call("GET", "/v1/nope")).status).toBe(404);
+
+    // create a project
+    const created = await call("POST", "/v1/projects", { slug: "second", repo: "acme/docs" });
+    expect(created.status).toBe(201);
+    expect((await call("POST", "/v1/projects", { slug: "second" })).status).toBe(409);
+    expect((await call("POST", "/v1/projects", { slug: "Bad Slug" })).status).toBe(422);
+
+    // start a run: queued for the worker
+    const started = await call("POST", "/v1/runs", { project: "golden", ref: "main", mode: "full" });
+    expect(started.status).toBe(202);
+    const run = await started.json();
+    expect(run).toMatchObject({ status: "queued", kind: "baseline", repeats: 10 });
+    expect(queued).toEqual([run.id]);
+
+    // the worker executes it (offline reference agents, 1 repeat to keep the test fast)
+    await db.update((await import("@silmas/db")).runs).set({ repeats: 1 }).where(eq((await import("@silmas/db")).runs.id, run.id));
+    await executeRun(run.id, { db, blobs }, createStageHandlers({ source: directorySource(GOLDEN_ROOT), modelOverride: { "claude-plan": "reference/alpha", "gpt-plan": "reference/beta" } }));
+
+    const got = await (await call("GET", `/v1/runs/${run.id}`)).json();
+    expect(got).toMatchObject({ status: "completed", conclusion: "success" });
+    expect(got.tasks.run).toBe(20);
+
+    const project1 = await (await call("GET", `/v1/projects/golden`)).json();
+    expect(project1.latest_baseline.id).toBe(run.id);
+
+    const ts = await (await call("GET", `/v1/runs/${run.id}/trials?task=create-customer`)).json();
+    expect(ts.data).toHaveLength(2);
+    const tr = await (await call("GET", `/v1/trials/${ts.data[0].id}/transcript`)).json();
+    const blob = await api(new Request(tr.url));
+    expect(blob.status).toBe(200);
+    expect((await blob.json()).transcript.length).toBeGreaterThan(0);
+    expect((await api(new Request(tr.url.replace(/sig=\w+/, "sig=" + "0".repeat(64))))).status).toBe(403);
+
+    expect((await (await call("GET", `/v1/runs/${run.id}/findings`)).json()).data).toEqual([]);
+
+    // secrets are write-only and sealed with the KMS
+    expect((await call("PUT", "/v1/secrets/SANDBOX_KEY", { project: "golden", value: "sk_live_sandbox_123" })).status).toBe(200);
+    expect((await call("PUT", "/v1/secrets/bad-name", { project: "golden", value: "x" })).status).toBe(422);
+    const listed = await (await call("GET", "/v1/secrets?project=golden")).json();
+    expect(listed.data.map((s: any) => s.name)).toEqual(["SANDBOX_KEY"]);
+    expect(JSON.stringify(listed)).not.toContain("sk_live");
+    const stored = await db.query.secrets.findFirst({ where: eq((await import("@silmas/db")).secrets.name, "SANDBOX_KEY") });
+    expect(stored!.ciphertext).not.toContain("sk_live");
+    expect(await openSecret(kms, stored!)).toBe("sk_live_sandbox_123");
+    expect((await call("DELETE", "/v1/secrets/SANDBOX_KEY?project=golden")).status).toBe(204);
+
+    // tasks: suggest for uncovered operations, then validate against the operation index
+    const sug = await (await call("POST", "/v1/tasks/suggest", { project: "golden" })).json();
+    expect(Array.isArray(sug.data)).toBe(true);
+    const good = "id: smoke\ntitle: Smoke\nprompt: list customers\nexpect:\n  steps:\n    - operation: listCustomers\n";
+    expect((await call("PUT", "/v1/tasks/smoke", { project: "golden", yaml: good })).status).toBe(200);
+    const bad = await call("PUT", "/v1/tasks/smoke", { project: "golden", yaml: good.replace("listCustomers", "listWidgets") });
+    expect(bad.status).toBe(422);
+    expect((await bad.json()).error.code).toBe("unknown_operation");
+
+    // webhooks: the secret is sealed with envelope encryption and returned once
+    const wh = await call("POST", "/v1/webhooks", { project: "golden", url: "https://hooks.example.com/silmas" });
+    expect(wh.status).toBe(201);
+    const whBody = await wh.json();
+    expect(whBody.secret).toMatch(/^whsec_/);
+    const row = (await db.query.webhookEndpoints.findFirst({ where: eq(webhookEndpoints.id, whBody.id) }))!;
+    expect(row.secretCiphertext).not.toContain(whBody.secret);
+    expect(await openSecret(kms, { ciphertext: row.secretCiphertext, dekWrapped: row.dekWrapped })).toBe(whBody.secret);
+    expect((await call("POST", "/v1/webhooks", { project: "golden", url: "http://insecure.example.com" })).status).toBe(422);
+
+    // tenancy: another org's token sees nothing; a token scoped to another project neither
+    const other = await seedProject(db, "other");
+    const otherToken = await issueApiToken(db, other.orgId);
+    expect((await call("GET", `/v1/runs/${run.id}`, undefined, otherToken)).status).toBe(404);
+    const scoped = await issueApiToken(db, orgId, { projectId: (await created.json()).id });
+    expect((await call("GET", `/v1/runs/${run.id}`, undefined, scoped)).status).toBe(404);
+    expect((await call("POST", "/v1/projects", { slug: "third" }, scoped)).status).toBe(403);
+    void project;
+  }, 120_000);
+});

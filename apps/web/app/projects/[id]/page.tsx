@@ -1,0 +1,143 @@
+import Link from "next/link";
+import { notFound } from "next/navigation";
+import { appDeps } from "@/server/deps";
+import { projectPage, projectSecrets } from "@/server/dashboard";
+import { removeSecret } from "@/server/actions";
+import { SecretForm } from "@/secrets-form";
+import { requireViewer } from "@/server/session";
+import { Badge, Shell, ago } from "@/components";
+
+export const dynamic = "force-dynamic";
+
+export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
+  const { id } = await params;
+  const viewer = await requireViewer();
+  const data = await projectPage(appDeps().db, viewer, id);
+  if (!data) notFound();
+  const { project, runs, baseline, heatmap, heatmapRunId } = data;
+  const secrets = (await projectSecrets(appDeps().db, viewer, project.id)) ?? [];
+  return (
+    <Shell>
+      <h1>{project.slug}</h1>
+      <p className="sub">
+        <span className="mono">{project.repo ?? "no repository"}</span>
+        {baseline && (
+          <>
+            {" · "}baseline <Link href={`/runs/${baseline.id}`}>{baseline.ref?.slice(0, 12)}</Link> ({ago(baseline.finishedAt)})
+          </>
+        )}
+      </p>
+
+      <h2>Runs</h2>
+      <div className="panel">
+        {runs.length === 0 ? (
+          <div className="empty">No runs yet.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Run</th>
+                <th>Kind</th>
+                <th>Trigger</th>
+                <th>Ref</th>
+                <th>Status</th>
+                <th>Summary</th>
+                <th className="num">Cost</th>
+                <th className="num">Started</th>
+              </tr>
+            </thead>
+            <tbody>
+              {runs.map((r) => {
+                const s = (r.summary ?? {}) as Record<string, any>;
+                return (
+                  <tr key={r.id}>
+                    <td>
+                      <Link href={`/runs/${r.id}`} className="mono">
+                        {r.id.slice(0, 14)}
+                      </Link>
+                    </td>
+                    <td>{r.kind}</td>
+                    <td>{r.prNumber ? `PR #${r.prNumber}` : r.trigger}</td>
+                    <td className="mono">{r.ref?.slice(0, 12)}</td>
+                    <td>
+                      <Badge value={r.status === "completed" ? r.conclusion : r.status} />
+                    </td>
+                    <td>{s.check?.title ?? r.error ?? (r.stage ? `${r.stage}…` : "")}</td>
+                    <td className="num">${r.costUsd.toFixed(2)}</td>
+                    <td className="num">{ago(r.createdAt)}</td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <h2>Docs heatmap</h2>
+      <p className="sub">
+        Passages read by failing trials in the latest completed run{heatmapRunId && <> (<Link href={`/runs/${heatmapRunId}`}>{heatmapRunId.slice(0, 14)}</Link>)</>}.
+      </p>
+      <div className="panel">
+        {heatmap.length === 0 ? (
+          <div className="empty">Nothing to show yet.</div>
+        ) : (
+          <table>
+            <thead>
+              <tr>
+                <th>Passage</th>
+                <th className="num">Failing reads</th>
+                <th className="num">All reads</th>
+                <th>Failure share</th>
+              </tr>
+            </thead>
+            <tbody>
+              {heatmap.map((h) => (
+                <tr key={h.chunkId}>
+                  <td className="mono">{h.chunkId}</td>
+                  <td className="num">{h.failing}</td>
+                  <td className="num">{h.total}</td>
+                  <td>
+                    <div className="bar">
+                      <i style={{ width: `${Math.round(h.rate * 100)}%` }} />
+                    </div>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+      </div>
+
+      <h2>Secrets</h2>
+      <p className="sub">
+        Sandbox credentials, sealed with envelope encryption. Values are write-only: agents see a placeholder and the recorder swaps in the real
+        value on the way out.
+      </p>
+      <div className="panel">
+        {secrets.length > 0 && (
+          <table>
+            <tbody>
+              {secrets.map((s) => (
+                <tr key={s.name}>
+                  <td className="mono">{s.name}</td>
+                  <td className="sub">updated {ago(s.createdAt)}</td>
+                  <td className="num">
+                    <form action={removeSecret}>
+                      <input type="hidden" name="project" value={project.id} />
+                      <input type="hidden" name="slug" value={project.slug} />
+                      <input type="hidden" name="name" value={s.name} />
+                      <button type="submit" className="link-button">
+                        Delete
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <SecretForm projectId={project.id} slug={project.slug} />
+      </div>
+    </Shell>
+  );
+}

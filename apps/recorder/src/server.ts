@@ -1,7 +1,21 @@
 import { createServer, type IncomingMessage, type Server } from "node:http";
-import type { AddressInfo } from "node:net";
+import type { AddressInfo, Socket } from "node:net";
+import { TLSSocket } from "node:tls";
 import type { CapturedRequest } from "@silmas/core";
 import type { Recorder } from "./recorder";
+import type { MitmCa } from "./mitm";
+
+interface Tunnel {
+  host: string;
+  port: number;
+  trialId?: string;
+}
+const tunnels = new WeakMap<object, Tunnel>();
+
+function trialFromProxyAuth(auth: string | string[] | undefined) {
+  const m = typeof auth === "string" ? /^Basic\s+(.+)$/i.exec(auth) : null;
+  return m ? decodeURIComponent(Buffer.from(m[1]!, "base64").toString("utf8").split(":")[0]!) : undefined;
+}
 
 async function readBody(req: IncomingMessage) {
   const chunks: Buffer[] = [];
@@ -20,10 +34,10 @@ function rawHeaders(req: IncomingMessage): [string, string][] {
  * - /control/...           signed control API used by the orchestrator
  * - /t/:trial/:step/:scheme/:host/...   Plan-mode gateway route
  * - absolute-form proxy requests (http://host/path) with the trial ID as proxy credentials (Code mode)
- * HTTPS CONNECT interception for Code mode is added with the sandbox driver.
+ * - HTTPS CONNECT tunnels (Code mode), terminated with a per-run CA when `ca` is given
  */
-export function createRecorderServer(recorder: Recorder): Server {
-  return createServer(async (req, res) => {
+export function createRecorderServer(recorder: Recorder, opts: { ca?: MitmCa } = {}): Server {
+  const server = createServer(async (req, res) => {
     const send = (status: number, body: string, type = "text/plain") => {
       res.writeHead(status, { "content-type": type });
       res.end(body);
@@ -63,10 +77,12 @@ export function createRecorderServer(recorder: Recorder): Server {
         trialId = decodeURIComponent(gw[1]!);
         step = Number(gw[2]);
         target = `${gw[3]}://${gw[4]}${gw[5] ?? "/"}`;
+      } else if (tunnels.has(req.socket)) {
+        const t = tunnels.get(req.socket)!;
+        trialId = t.trialId;
+        target = `https://${t.host}${t.port === 443 ? "" : `:${t.port}`}${rawUrl}`;
       } else if (/^https?:\/\//.test(rawUrl)) {
-        const auth = req.headers["proxy-authorization"];
-        const m = typeof auth === "string" ? /^Basic\s+(.+)$/i.exec(auth) : null;
-        if (m) trialId = decodeURIComponent(Buffer.from(m[1]!, "base64").toString("utf8").split(":")[0]!);
+        trialId = trialFromProxyAuth(req.headers["proxy-authorization"]);
         target = rawUrl;
       } else return send(404, "not found");
       if (!trialId || !recorder.has(trialId)) return send(407, "proxy authentication required");
@@ -80,6 +96,32 @@ export function createRecorderServer(recorder: Recorder): Server {
       send(500, `recorder error: ${e instanceof Error ? e.message : e}`);
     }
   });
+
+  server.on("connect", (req, socket: Socket) => {
+    const m = /^\[?([^\]]+?)\]?:(\d+)$/.exec(req.url ?? "");
+    const trialId = trialFromProxyAuth(req.headers["proxy-authorization"]);
+    if (!m || !opts.ca) {
+      socket.end("HTTP/1.1 501 Not Implemented\r\n\r\n");
+      return;
+    }
+    if (!trialId || !recorder.has(trialId)) {
+      socket.end('HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm="silmas"\r\n\r\n');
+      return;
+    }
+    let secureContext;
+    try {
+      secureContext = opts.ca.contextFor(m[1]!);
+    } catch {
+      socket.end("HTTP/1.1 400 Bad Request\r\n\r\n");
+      return;
+    }
+    socket.write("HTTP/1.1 200 Connection Established\r\n\r\n");
+    const tls = new TLSSocket(socket, { isServer: true, secureContext });
+    tunnels.set(tls, { host: m[1]!, port: Number(m[2]), trialId });
+    tls.on("error", () => socket.destroy());
+    server.emit("connection", tls);
+  });
+  return server;
 }
 
 export async function listen(server: Server, port = 0, host = "127.0.0.1") {

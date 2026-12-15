@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import type { BlobStore } from "@silmas/core";
 import { PrismManager, RecorderClient, startMockServer } from "@silmas/exec";
 import type { BuiltSnapshot } from "@silmas/ingest";
-import { createRecorderServer, listen, Recorder } from "@silmas/recorder";
+import { createRecorderServer, listen, MitmCa, Recorder } from "@silmas/recorder";
 import type { TrialTarget } from "./trial";
 
 export interface LocalExecution {
@@ -17,14 +17,25 @@ export interface LocalExecution {
  */
 export async function startLocalExecution(
   snapshot: BuiltSnapshot,
-  opts: { credentialEnv: string; blobs?: BlobStore; prism?: boolean; prismManager?: PrismManager } = { credentialEnv: "API_KEY" },
+  opts: {
+    credentialEnv: string;
+    blobs?: BlobStore;
+    prism?: boolean;
+    prismManager?: PrismManager;
+    /** a customer sandbox instead of a mock: requests go upstream with the real test credential */
+    sandbox?: { baseUrl: string; credential: string };
+  } = { credentialEnv: "API_KEY" },
 ): Promise<LocalExecution> {
   const signingKey = randomBytes(16).toString("hex");
-  const server = createRecorderServer(new Recorder(signingKey, opts.blobs));
+  const ca = new MitmCa();
+  const server = createRecorderServer(new Recorder(signingKey, opts.blobs), { ca });
   const recorderUrl = await listen(server);
   let upstream: string;
   let stopTarget: () => Promise<void>;
-  if (opts.prism) {
+  if (opts.sandbox) {
+    upstream = opts.sandbox.baseUrl;
+    stopTarget = async () => {};
+  } else if (opts.prism) {
     const pm = opts.prismManager ?? new PrismManager();
     const inst = await pm.start(snapshot.manifest.spec.hash, (await snapshotSpecText(snapshot))!);
     upstream = inst.url;
@@ -38,10 +49,18 @@ export async function startLocalExecution(
   }
   return {
     recorder: new RecorderClient(recorderUrl, signingKey),
-    target: { upstream, real: false, credentialEnv: opts.credentialEnv, credentialValue: "sk_test_local_mock_key" },
+    target: {
+      upstream,
+      real: !!opts.sandbox,
+      credentialEnv: opts.credentialEnv,
+      credentialValue: opts.sandbox?.credential ?? "sk_test_local_mock_key",
+      caPath: ca.caPath,
+    },
     close: async () => {
       await stopTarget();
+      server.closeAllConnections?.();
       await new Promise<void>((r) => server.close(() => r()));
+      ca.dispose();
     },
   };
 }

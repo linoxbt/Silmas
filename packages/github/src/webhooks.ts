@@ -1,0 +1,218 @@
+import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
+import { and, eq, githubInstallations, inboundDeliveries, orgs, projects, runs, type Db } from "@silmas/db";
+import type { GitHubApp, InstallationClient } from "./client";
+import { CHECK_RUN_NAME } from "./checks";
+
+export interface GitHubWebhookDeps {
+  db: Db;
+  app: GitHubApp;
+  secret: string;
+  enqueueRun: (runId: string) => Promise<void>;
+  /** public report URL for check-run details links */
+  appUrl?: string;
+}
+
+export interface WebhookResult {
+  status: number;
+  action: string;
+  runId?: string;
+}
+
+/** Glob to RegExp for trigger paths: `**` crosses directories, `*` and `?` do not. */
+export function globToRegExp(glob: string) {
+  let re = "";
+  for (let i = 0; i < glob.length; i++) {
+    const c = glob[i]!;
+    if (c === "*") {
+      if (glob[i + 1] === "*") {
+        re += glob[i + 2] === "/" ? "(?:.*/)?" : ".*";
+        i += glob[i + 2] === "/" ? 2 : 1;
+      } else re += "[^/]*";
+    } else if (c === "?") re += "[^/]";
+    else re += c.replace(/[.+^${}()|[\]\\]/g, "\\$&");
+  }
+  return new RegExp(`^${re}$`);
+}
+
+export const matchesAny = (file: string, globs: string[]) => globs.some((g) => globToRegExp(g).test(file));
+
+export interface GitHubRunContext {
+  installationId: number;
+  repo: string;
+  checkRunId?: number;
+  headSha: string;
+  baseSha?: string;
+}
+
+/**
+ * Handle one GitHub webhook delivery (spec 7.1): verify `X-Hub-Signature-256`, reject anything unsigned,
+ * deduplicate on the delivery ID, then route pull_request, push, check_run and installation events.
+ */
+export async function handleGitHubWebhook(deps: GitHubWebhookDeps, headers: Headers, rawBody: string): Promise<WebhookResult> {
+  if (!verifyHmacSha256(deps.secret, rawBody, headers.get("x-hub-signature-256"))) return { status: 401, action: "bad_signature" };
+  const delivery = headers.get("x-github-delivery");
+  const event = headers.get("x-github-event") ?? "";
+  if (!delivery) return { status: 400, action: "missing_delivery_id" };
+  let payload: any;
+  try {
+    payload = JSON.parse(rawBody);
+  } catch {
+    return { status: 400, action: "invalid_json" };
+  }
+  const inserted = await deps.db
+    .insert(inboundDeliveries)
+    .values({ deliveryId: delivery, source: "github", event, action: payload.action ?? null })
+    .onConflictDoNothing()
+    .returning();
+  if (!inserted.length) return { status: 200, action: "duplicate" };
+
+  let result: WebhookResult;
+  try {
+    result = await route(deps, event, payload);
+  } catch (e) {
+    await deps.db.update(inboundDeliveries).set({ status: "failed", processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
+    throw e;
+  }
+  await deps.db.update(inboundDeliveries).set({ status: result.action, processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
+  return result;
+}
+
+async function route(deps: GitHubWebhookDeps, event: string, p: any): Promise<WebhookResult> {
+  switch (event) {
+    case "ping":
+      return { status: 200, action: "pong" };
+    case "installation":
+    case "installation_repositories":
+      return installation(deps, p);
+    case "pull_request":
+      if (!["opened", "synchronize", "reopened"].includes(p.action)) return { status: 200, action: "ignored" };
+      return startRun(deps, {
+        installationId: p.installation.id,
+        repo: p.repository.full_name,
+        defaultBranch: p.repository.default_branch,
+        headSha: p.pull_request.head.sha,
+        baseSha: p.pull_request.base.sha,
+        prNumber: p.pull_request.number,
+        kind: "pr",
+      });
+    case "push": {
+      const branch = String(p.ref ?? "").replace(/^refs\/heads\//, "");
+      if (branch !== p.repository.default_branch || p.deleted) return { status: 200, action: "ignored" };
+      return startRun(deps, { installationId: p.installation.id, repo: p.repository.full_name, defaultBranch: branch, headSha: p.after, kind: "baseline" });
+    }
+    case "check_run": {
+      if (p.action !== "rerequested" || p.check_run?.name !== CHECK_RUN_NAME) return { status: 200, action: "ignored" };
+      const pr = p.check_run.pull_requests?.[0];
+      return startRun(deps, {
+        installationId: p.installation.id,
+        repo: p.repository.full_name,
+        defaultBranch: p.repository.default_branch,
+        headSha: p.check_run.head_sha,
+        baseSha: pr?.base?.sha,
+        prNumber: pr?.number,
+        kind: pr ? "pr" : "baseline",
+        force: true,
+      });
+    }
+    default:
+      return { status: 200, action: "ignored" };
+  }
+}
+
+async function installation(deps: GitHubWebhookDeps, p: any): Promise<WebhookResult> {
+  const id = p.installation.id as number;
+  if (p.action === "deleted") {
+    await deps.db.delete(githubInstallations).where(eq(githubInstallations.installationId, id));
+    return { status: 200, action: "uninstalled" };
+  }
+  const existing = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, id) });
+  const added: string[] = (p.repositories ?? p.repositories_added ?? []).map((r: any) => r.full_name);
+  const removed = new Set<string>((p.repositories_removed ?? []).map((r: any) => r.full_name));
+  if (!existing) {
+    const orgId = newId("org");
+    await deps.db.insert(orgs).values({ id: orgId, name: p.installation.account?.login ?? `installation ${id}` });
+    await deps.db.insert(githubInstallations).values({ installationId: id, orgId, accountLogin: p.installation.account?.login ?? "", repos: added });
+  } else {
+    const repos = [...new Set([...existing.repos, ...added])].filter((r) => !removed.has(r));
+    await deps.db.update(githubInstallations).set({ repos }).where(eq(githubInstallations.installationId, id));
+  }
+  return { status: 200, action: existing ? "repositories_updated" : "installed" };
+}
+
+interface StartInput {
+  installationId: number;
+  repo: string;
+  defaultBranch: string;
+  headSha: string;
+  baseSha?: string;
+  prNumber?: number;
+  kind: "pr" | "baseline";
+  force?: boolean;
+}
+
+/** Find or create the project for a repo that carries a Silmas config. */
+async function projectForRepo(deps: GitHubWebhookDeps, gh: InstallationClient, s: StartInput) {
+  const inst = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, s.installationId) });
+  if (!inst) return { error: "unknown_installation" as const };
+  let project = await deps.db.query.projects.findFirst({ where: and(eq(projects.orgId, inst.orgId), eq(projects.repo, s.repo)) });
+  const configText = await gh.fileText(s.repo, project?.configPath ?? ".silmas/silmas.yaml", s.headSha);
+  if (!configText) return { error: "no_config" as const };
+  let config: SilmasConfig;
+  try {
+    config = parseConfig(configText);
+  } catch {
+    return { error: "invalid_config" as const };
+  }
+  if (!project) {
+    [project] = await deps.db
+      .insert(projects)
+      .values({ id: newId("prj"), orgId: inst.orgId, slug: config.project, repo: s.repo, defaultBranch: s.defaultBranch })
+      .onConflictDoNothing()
+      .returning();
+    project ??= await deps.db.query.projects.findFirst({ where: and(eq(projects.orgId, inst.orgId), eq(projects.slug, config.project)) });
+  }
+  return { project: project!, config };
+}
+
+async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<WebhookResult> {
+  const gh = await deps.app.installation(s.installationId);
+  const found = await projectForRepo(deps, gh, s);
+  if ("error" in found) return { status: 200, action: found.error! };
+  const { project, config } = found;
+
+  // PRs only run when they touch the configured paths (re-runs always run)
+  if (s.kind === "pr" && !s.force && s.prNumber && config.triggers.pull_request?.paths?.length) {
+    const files = await gh.listPullFiles(s.repo, s.prNumber);
+    if (!files.some((f) => matchesAny(f.filename, config.triggers.pull_request!.paths))) return { status: 200, action: "no_matching_paths" };
+  }
+  const runId = newId("run");
+  let checkRunId: number | undefined;
+  if (s.kind === "pr") {
+    const check = await gh.createCheckRun(s.repo, {
+      name: CHECK_RUN_NAME,
+      head_sha: s.headSha,
+      status: "in_progress",
+      external_id: runId,
+      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/r/${runId}` : undefined,
+      output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
+    });
+    checkRunId = check.id;
+  }
+  const github: GitHubRunContext = { installationId: s.installationId, repo: s.repo, checkRunId, headSha: s.headSha, baseSha: s.baseSha };
+  await deps.db.insert(runs).values({
+    id: runId,
+    orgId: project.orgId,
+    projectId: project.id,
+    trigger: s.kind === "pr" ? "pull_request" : "push",
+    kind: s.kind,
+    repeats: s.kind === "pr" ? config.repeats.pull_request : config.repeats.baseline,
+    ref: s.kind === "pr" ? `pull/${s.prNumber}` : s.defaultBranch,
+    headSha: s.headSha,
+    baseSha: s.baseSha ?? null,
+    prNumber: s.prNumber ?? null,
+    githubCheckRunId: checkRunId ?? null,
+    summary: { github },
+  });
+  await deps.enqueueRun(runId);
+  return { status: 202, action: "run_started", runId };
+}
