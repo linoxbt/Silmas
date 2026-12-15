@@ -1,6 +1,5 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
-import { stringify as toYaml } from "yaml";
 import {
   hashToken,
   newId,
@@ -29,7 +28,7 @@ import {
   webhookEndpoints,
   type Db,
 } from "@silmas/db";
-import { openSnapshot } from "@silmas/ingest";
+import { openSnapshot, suggestTask } from "@silmas/ingest";
 
 /**
  * REST API v1 (spec 9.1). Framework-agnostic: Web `Request` in, `Response` out, so Next.js route
@@ -419,27 +418,6 @@ export function runView(r: typeof runs.$inferSelect) {
     created_at: r.createdAt,
     finished_at: r.finishedAt,
   };
-}
-
-/** A starting task for an uncovered operation; the owner edits the prompt before committing it. */
-export function suggestTask(o: { operationId: string; method: string; pathTemplate: string; summary?: string; params: { name: string; in: string; required: boolean }[] }, server?: string) {
-  const what = (o.summary ?? o.operationId.replace(/([a-z])([A-Z])/g, "$1 $2")).replace(/\.$/, "");
-  const spec = {
-    id: o.operationId.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
-    title: what,
-    prompt: `Using the API${server ? ` at ${server}` : ""}, ${what.charAt(0).toLowerCase()}${what.slice(1)}. The API key is in API_KEY.`,
-    tags: ["suggested"],
-    expect: {
-      steps: [
-        {
-          operation: o.operationId,
-          ...(o.params.some((p) => p.in === "path") ? { path: Object.fromEntries(o.params.filter((p) => p.in === "path").map((p) => [p.name, { exists: true }])) } : {}),
-        },
-      ],
-      max_requests: 4,
-    },
-  };
-  return { operation: o.operationId, method: o.method, path: o.pathTemplate, yaml: toYaml(spec) };
 }
 
 /** Create an API token for an org (and optionally one project). Returns the plaintext once. */

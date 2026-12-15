@@ -24,6 +24,28 @@ importers:
         specifier: ^5.1.2
         version: 5.1.2(@opentelemetry/api@1.9.1)(@types/node@26.6.12)(vite@8.4.4(@types/node@26.6.12)(esbuild@0.28.2)(tsx@4.23.16)(yaml@2.9.1))
 
+  apps/action:
+    dependencies:
+      '@silmas/cli':
+        specifier: workspace:*
+        version: link:../cli
+
+  apps/cli:
+    dependencies:
+      '@silmas/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@silmas/ingest':
+        specifier: workspace:*
+        version: link:../../packages/ingest
+      '@silmas/worker':
+        specifier: workspace:*
+        version: link:../worker
+    devDependencies:
+      '@silmas/golden-api':
+        specifier: workspace:*
+        version: link:../../fixtures/golden-api
+
   apps/recorder:
     dependencies:
       '@silmas/core':
@@ -82,6 +104,9 @@ importers:
       '@silmas/exec':
         specifier: workspace:*
         version: link:../../packages/exec
+      '@silmas/github':
+        specifier: workspace:*
+        version: link:../../packages/github
       '@silmas/ingest':
         specifier: workspace:*
         version: link:../../packages/ingest
@@ -193,7 +218,14 @@ importers:
         specifier: ^5.16.0
         version: 5.16.0
 
-  packages/github: {}
+  packages/github:
+    dependencies:
+      '@silmas/core':
+        specifier: workspace:*
+        version: link:../core
+      '@silmas/db':
+        specifier: workspace:*
+        version: link:../db
 
   packages/ingest:
     dependencies:

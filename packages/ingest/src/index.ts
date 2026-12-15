@@ -9,3 +9,4 @@ export * from "./specdiff";
 export * from "./search";
 export * from "./persist";
 export * from "./constants";
+export * from "./suggest";

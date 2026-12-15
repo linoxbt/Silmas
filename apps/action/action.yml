@@ -1,0 +1,32 @@
+name: Silmas agent integrations
+description: Re-run your API's agent integration tasks against this change and gate on regressions.
+branding: { icon: check-circle, color: purple }
+inputs:
+  project:
+    description: Silmas project id (prj_...)
+    required: true
+  token:
+    description: Silmas API token (store it as a secret)
+    required: true
+  docs-url:
+    description: Preview URL of the rendered docs for this change (optional; repo docs are used otherwise)
+    required: false
+  fail-on:
+    description: regression | any-failure | never
+    required: false
+    default: regression
+  timeout-minutes:
+    description: Give up waiting after this many minutes
+    required: false
+    default: "30"
+  api-url:
+    description: Silmas API origin
+    required: false
+    default: https://app.silmas.dev
+outputs:
+  run-id: { description: Silmas run id }
+  conclusion: { description: "success | failure | neutral" }
+  report-url: { description: Link to the full report }
+runs:
+  using: node24
+  main: dist/index.js

@@ -6,3 +6,5 @@ export * from "./attribute";
 export * from "./pipeline/stages";
 export * from "./notify";
 export * from "./runtime";
+export * from "./github";
+export * from "./local-run";

@@ -8,3 +8,4 @@ dist/
 *.log
 .silmas-data/
 coverage/
+!apps/action/dist/

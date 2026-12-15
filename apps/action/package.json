@@ -1,0 +1,14 @@
+{
+  "name": "@silmas/action",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/main.ts",
+  "exports": { ".": "./src/main.ts" },
+  "scripts": {
+    "build": "esbuild src/index.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/index.js"
+  },
+  "dependencies": {
+    "@silmas/cli": "workspace:*"
+  }
+}

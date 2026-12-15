@@ -5,7 +5,8 @@
   "type": "module",
   "main": "./src/index.ts",
   "exports": {
-    ".": "./src/index.ts"
+    ".": "./src/index.ts",
+    "./local-run": "./src/local-run.ts"
   },
   "scripts": {
     "dev": "trigger dev",
@@ -21,7 +22,8 @@
     "@trigger.dev/sdk": "^4.9.8",
     "yaml": "^2.9.1",
     "@silmas/agents": "workspace:*",
-    "@silmas/analysis": "workspace:*"
+    "@silmas/analysis": "workspace:*",
+    "@silmas/github": "workspace:*"
   },
   "devDependencies": {
     "@silmas/golden-api": "workspace:*",
