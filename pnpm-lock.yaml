@@ -40,6 +40,31 @@ importers:
         specifier: workspace:*
         version: link:../../packages/ingest
 
+  apps/web:
+    dependencies:
+      '@silmas/core':
+        specifier: workspace:*
+        version: link:../../packages/core
+      '@silmas/db':
+        specifier: workspace:*
+        version: link:../../packages/db
+      '@silmas/ingest':
+        specifier: workspace:*
+        version: link:../../packages/ingest
+      yaml:
+        specifier: ^2.9.1
+        version: 2.9.1
+      zod:
+        specifier: ^4.6.7
+        version: 4.6.7
+    devDependencies:
+      '@silmas/golden-api':
+        specifier: workspace:*
+        version: link:../../fixtures/golden-api
+      '@silmas/worker':
+        specifier: workspace:*
+        version: link:../worker
+
   apps/worker:
     dependencies:
       '@silmas/agents':

@@ -23,4 +23,19 @@ export function resolveModel(model: string, env: NodeJS.ProcessEnv = process.env
   }
 }
 
+/** Embedding model for provider/model ids (spec 11: provider embedding model, configurable). */
+export function resolveEmbeddingModel(model: string, env: NodeJS.ProcessEnv = process.env): any {
+  const [provider, ...rest] = model.split("/");
+  const id = rest.join("/");
+  if (env.AI_GATEWAY_API_KEY) return model;
+  switch (provider) {
+    case "openai":
+      return createOpenAI({ apiKey: env.OPENAI_API_KEY }).embeddingModel(id);
+    case "google":
+      return createGoogleGenerativeAI({ apiKey: env.GEMINI_API_KEY }).embeddingModel(id);
+    default:
+      throw new Error(`no embedding models for provider "${provider}"`);
+  }
+}
+
 export const isReferenceModel = (model: string) => model.startsWith("reference/");

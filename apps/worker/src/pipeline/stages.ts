@@ -1,0 +1,546 @@
+import {
+  loadProjectDir,
+  newId,
+  providerOf,
+  sha256,
+  stableStringify,
+  suiteVersion,
+  taskHash,
+  type LoadedProject,
+  type ProfileConfig,
+  type SilmasConfig,
+  type TaskSpec,
+} from "@silmas/core";
+import {
+  and,
+  desc,
+  eq,
+  httpExchanges,
+  inArray,
+  regressions,
+  retrievalEvents,
+  runs,
+  sql,
+  suites,
+  taskResults,
+  tasks as tasksT,
+  trials as trialsT,
+  usageEvents,
+  violations as violationsT,
+  findings as findingsT,
+  snapshots,
+} from "@silmas/db";
+import {
+  buildSnapshot,
+  diffDocs,
+  diffSpecs,
+  HashingEmbedder,
+  openSnapshot,
+  persistSnapshot,
+  type BuiltSnapshot,
+  type Embedder,
+} from "@silmas/ingest";
+import {
+  attributeFailure,
+  clusterFindings,
+  compareRuns,
+  HeuristicExplainer,
+  renderCheckRun,
+  selectImpactedTasks,
+  type Attribution,
+  type CheckRunOutput,
+  type Explainer,
+  type FailureEvidence,
+  type RunComparison,
+  type TrialOutcome,
+} from "@silmas/analysis";
+import type { PlanAgent } from "@silmas/agents";
+import { evidenceFromTrial } from "../attribute";
+import { startLocalExecution, type LocalExecution } from "../local";
+import { runPlanTrial, type TrialResult } from "../trial";
+import { executeRun } from "./execute";
+import { handlersFrom, type PipelineDeps, type RunRow, type StageContext, type StageHandlers } from "./context";
+
+/** Where a ref's files come from: a local directory, a git checkout or a GitHub tarball. */
+export interface SourceProvider {
+  checkout(run: RunRow, which: "head" | "base"): Promise<{ root: string; sha?: string }>;
+}
+
+export interface RunServices {
+  source: SourceProvider;
+  embedder?: Embedder;
+  explainer?: Explainer;
+  /** start the execution plane for a snapshot (default: in-process recorder plus mock target) */
+  execution?: (snapshot: BuiltSnapshot, config: SilmasConfig) => Promise<LocalExecution>;
+  /** override the agent per model (tests, offline runs) */
+  agentFor?: (model: string) => PlanAgent | undefined;
+  /** run with these models instead of the configured ones, keyed by profile id (offline dry runs) */
+  modelOverride?: Record<string, string>;
+  /** max concurrent trials per provider (spec 11.1 queues) */
+  concurrencyPerProvider?: number;
+  /** called when the report is ready (GitHub check run, emails, webhooks) */
+  onReport?: (run: RunRow, report: RunReport) => Promise<void>;
+  /** price per 1M tokens, by provider */
+  prices?: Record<string, { input: number; output: number }>;
+}
+
+export interface RunReport {
+  check: CheckRunOutput;
+  comparison: RunComparison;
+  findings: number;
+}
+
+const DEFAULT_PRICES: Record<string, { input: number; output: number }> = {
+  anthropic: { input: 3, output: 15 },
+  openai: { input: 2.5, output: 10 },
+  google: { input: 1.25, output: 10 },
+  reference: { input: 0, output: 0 },
+};
+
+type Ctx = StageContext & { services: RunServices };
+
+/* ------------------------------ helpers shared by stages ------------------------------ */
+
+interface LoadedRun {
+  project: LoadedProject;
+  config: SilmasConfig;
+  profiles: ProfileConfig[];
+  snapshot: BuiltSnapshot;
+}
+
+const loaded = new Map<string, Promise<LoadedRun>>();
+
+async function loadRun(ctx: Ctx): Promise<LoadedRun> {
+  const key = `${ctx.run.id}`;
+  if (!loaded.has(key))
+    loaded.set(
+      key,
+      (async () => {
+        const { root } = await ctx.services.source.checkout(ctx.run, "head");
+        const project = await loadProjectDir(root);
+        const ing = ctx.outputs.ingest as { manifestKey: string } | undefined;
+        const snapshot = ing
+          ? await openSnapshot(ctx.blobs, ing.manifestKey)
+          : await buildSnapshot({ root, config: project.config, blobs: ctx.blobs, embedder: ctx.services.embedder, commitSha: ctx.run.headSha ?? undefined });
+        return { project, config: project.config, profiles: effectiveProfiles(project.config, ctx.services), snapshot };
+      })(),
+    );
+  return loaded.get(key)!;
+}
+
+export const effectiveProfiles = (config: SilmasConfig, s: RunServices) =>
+  config.profiles.map((p) => (s.modelOverride?.[p.id] ? { ...p, model: s.modelOverride[p.id]! } : p));
+
+/** Baselines compare like with like (spec 6.7): same suite, profiles and model versions, and target. */
+export const configKey = (config: SilmasConfig, profiles: ProfileConfig[], suite: string) =>
+  sha256(stableStringify({ suite, profiles: profiles.map((p) => [p.id, p.model, p.mode, p.retrieval]), target: { type: config.target.type, base: config.target.sandbox?.base_url ?? null } })).slice(0, 16);
+
+async function findBaseline(ctx: Ctx, key: string) {
+  return ctx.db.query.runs.findFirst({
+    where: and(eq(runs.projectId, ctx.run.projectId), eq(runs.kind, "baseline"), eq(runs.status, "completed"), sql`${runs.summary}->>'configKey' = ${key}`),
+    orderBy: desc(runs.createdAt),
+  });
+}
+
+const limiter = (n: number) => {
+  let active = 0;
+  const q: (() => void)[] = [];
+  return async <T>(fn: () => Promise<T>): Promise<T> => {
+    if (active >= n) await new Promise<void>((r) => q.push(r));
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      q.shift()?.();
+    }
+  };
+};
+
+const trialRecordKey = (runId: string, trialId: string) => `runs/${runId}/trials/${trialId}.json`;
+
+/* ------------------------------------- stages ------------------------------------- */
+
+/** 1. ingest: head snapshot, suite, baseline lookup (building one first if none exists, spec 5.2 step 3). */
+async function ingest(ctx: Ctx, handlers: StageHandlers) {
+  const { project, config, profiles, snapshot } = await loadRun(ctx);
+  const { snapshotId } = await persistSnapshot(ctx.db, { orgId: ctx.run.orgId, projectId: ctx.run.projectId, built: snapshot });
+  const version = suiteVersion(project.tasks);
+  let suite = await ctx.db.query.suites.findFirst({ where: and(eq(suites.projectId, ctx.run.projectId), eq(suites.version, version)) });
+  if (!suite) {
+    [suite] = await ctx.db.insert(suites).values({ id: newId("ste"), orgId: ctx.run.orgId, projectId: ctx.run.projectId, version }).returning();
+    await ctx.db.insert(tasksT).values(
+      project.tasks.map((t) => ({ suiteId: suite!.id, orgId: ctx.run.orgId, taskId: t.id, yaml: project.taskYaml[t.id] ?? "", hash: taskHash(t), tags: t.tags, alwaysRun: t.always_run })),
+    );
+  }
+  const key = configKey(config, profiles, version);
+  let baselineRunId: string | null = null;
+  let baseSnapshotId: string | null = null;
+  if (ctx.run.kind === "pr") {
+    let baseline = await findBaseline(ctx, key);
+    if (!baseline) {
+      // no comparable baseline: build the base snapshot and run the full suite on it first
+      const [b] = await ctx.db
+        .insert(runs)
+        .values({
+          id: newId("run"),
+          orgId: ctx.run.orgId,
+          projectId: ctx.run.projectId,
+          trigger: ctx.run.trigger,
+          kind: "baseline",
+          repeats: config.repeats.baseline,
+          ref: "base",
+          headSha: ctx.run.baseSha,
+          summary: { forRunId: ctx.run.id },
+        })
+        .returning();
+      ctx.log?.("building baseline", { runId: ctx.run.id, baselineRunId: b!.id });
+      await executeRun(b!.id, { ...ctx, services: { ...ctx.services, source: baseSourceOf(ctx.services.source, ctx.run) } }, handlers);
+      baseline = (await ctx.db.query.runs.findFirst({ where: eq(runs.id, b!.id) }))!;
+      if (baseline.summary?.configKey !== key) throw new Error("baseline was built with a different configuration");
+    }
+    baselineRunId = baseline.id;
+    baseSnapshotId = baseline.headSnapshotId;
+  }
+  await ctx.db
+    .update(runs)
+    .set({ suiteId: suite!.id, headSnapshotId: snapshotId, baseSnapshotId, baselineRunId, summary: { ...(ctx.run.summary ?? {}), configKey: key } })
+    .where(eq(runs.id, ctx.run.id));
+  return { snapshotId, manifestKey: snapshot.manifestKey, suiteVersion: version, configKey: key, baselineRunId, baseSnapshotId, tasks: project.tasks.length };
+}
+
+/** A baseline built during a PR run checks out the PR's base instead of its head. */
+const baseSourceOf = (src: SourceProvider, prRun: RunRow): SourceProvider => ({
+  checkout: () => src.checkout(prRun, "base"),
+});
+
+/** 2. select: impacted tasks (spec 6.8); baselines and manual runs run everything. */
+async function select(ctx: Ctx) {
+  const { project, snapshot } = await loadRun(ctx);
+  const ing = ctx.outputs.ingest as { baselineRunId: string | null; baseSnapshotId: string | null };
+  if (ctx.run.kind !== "pr" || !ing.baselineRunId || !ing.baseSnapshotId)
+    return { selected: project.tasks.map((t) => ({ taskId: t.id, reasons: [{ kind: "full_run" }] })), reused: [], changedChunkIds: [], changedOperationIds: [] };
+  const baseRow = await ctx.db.query.snapshots.findFirst({ where: eq(snapshots.id, ing.baseSnapshotId) });
+  const base = await openSnapshot(ctx.blobs, baseRow!.manifestKey);
+  const docs = diffDocs(base, snapshot);
+  const spec = await diffSpecs(base.spec.text, snapshot.spec.text, base.index, snapshot.index);
+  const reads = await ctx.db
+    .select({ taskId: trialsT.taskId, chunkIds: retrievalEvents.chunkIds })
+    .from(retrievalEvents)
+    .innerJoin(trialsT, eq(trialsT.id, retrievalEvents.trialId))
+    .where(eq(trialsT.runId, ing.baselineRunId));
+  const baselineReads = new Map<string, Set<string>>();
+  for (const r of reads) {
+    if (!baselineReads.has(r.taskId)) baselineReads.set(r.taskId, new Set());
+    for (const c of r.chunkIds) baselineReads.get(r.taskId)!.add(c);
+  }
+  const baseTasks = await ctx.db
+    .select({ taskId: tasksT.taskId, hash: tasksT.hash })
+    .from(tasksT)
+    .innerJoin(runs, eq(runs.suiteId, tasksT.suiteId))
+    .where(eq(runs.id, ing.baselineRunId));
+  const headChunks = new Map(snapshot.chunks.map((c) => [c.id, c]));
+  const sel = await selectImpactedTasks({
+    tasks: project.tasks,
+    baselineReads,
+    changedChunkIds: docs.changedBaseChunkIds,
+    addedChunks: docs.added.map((id) => ({ id, text: headChunks.get(id)!.text })),
+    changedOperationIds: spec.changedOperationIds,
+    baselineTaskHashes: new Map(baseTasks.map((t) => [t.taskId, t.hash])),
+    taskHash,
+    embedder: ctx.services.embedder ?? new HashingEmbedder(),
+  });
+  return { ...sel, changedChunkIds: [...docs.added, ...docs.modified], changedOperationIds: spec.changedOperationIds, specDiffEngine: spec.engine };
+}
+
+/** 3. trials: fan out task x profile x repeat with per-provider concurrency; ENV_ERROR retried twice. */
+async function trials(ctx: Ctx) {
+  const { project, config, profiles, snapshot } = await loadRun(ctx);
+  const sel = ctx.outputs.select as { selected: { taskId: string }[]; reused: string[] };
+  const selected = new Set(sel.selected.map((s) => s.taskId));
+  const already = await ctx.db.select({ taskId: trialsT.taskId, profileId: trialsT.profileId, repeat: trialsT.repeat }).from(trialsT).where(eq(trialsT.runId, ctx.run.id));
+  const done = new Set(already.map((t) => `${t.taskId}|${t.profileId}|${t.repeat}`));
+  const exec = await (ctx.services.execution ?? ((s, c) => startLocalExecution(s, { credentialEnv: c.target.credential_env, blobs: ctx.blobs })))(snapshot, config);
+  const limits = new Map<string, ReturnType<typeof limiter>>();
+  const lim = (model: string) => {
+    const p = providerOf(model);
+    if (!limits.has(p)) limits.set(p, limiter(ctx.services.concurrencyPerProvider ?? 4));
+    return limits.get(p)!;
+  };
+  const embedder = ctx.services.embedder ?? new HashingEmbedder();
+  let tokensIn = 0;
+  let tokensOut = 0;
+  let cost = 0;
+  let count = 0;
+  try {
+    const jobs: Promise<void>[] = [];
+    for (const task of project.tasks.filter((t) => selected.has(t.id)))
+      for (const profile of profiles)
+        for (let repeat = 0; repeat < ctx.run.repeats; repeat++) {
+          if (done.has(`${task.id}|${profile.id}|${repeat}`)) continue;
+          jobs.push(
+            lim(profile.model)(async () => {
+              let r: TrialResult | undefined;
+              for (let attempt = 0; attempt < 3; attempt++) {
+                r = await runPlanTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: ctx.services.agentFor?.(profile.model) });
+                if (r.classification.verdict !== "ENV_ERROR") break;
+              }
+              await persistTrial(ctx, r!, task, profile);
+              const price = (ctx.services.prices ?? DEFAULT_PRICES)[providerOf(profile.model)] ?? { input: 0, output: 0 };
+              tokensIn += r!.usage.inputTokens;
+              tokensOut += r!.usage.outputTokens;
+              cost += (r!.usage.inputTokens * price.input + r!.usage.outputTokens * price.output) / 1e6;
+              count++;
+            }),
+          );
+        }
+    await Promise.all(jobs);
+  } finally {
+    await exec.close();
+  }
+  if (count) {
+    await ctx.db.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: count, tokens: tokensIn + tokensOut, costUsd: cost });
+    await ctx.db.update(runs).set({ costUsd: sql`${runs.costUsd} + ${cost}` }).where(eq(runs.id, ctx.run.id));
+  }
+  return { trials: count, resumedSkipped: done.size, tokensIn, tokensOut, costUsd: cost };
+}
+
+async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: ProfileConfig) {
+  const evidence = evidenceFromTrial(r, task, profile.model);
+  const key = trialRecordKey(ctx.run.id, r.trialId);
+  await ctx.blobs.put(
+    key,
+    JSON.stringify({ transcript: r.transcript, exchanges: r.exchanges.map((x) => ({ ...x.exchange, violations: x.validation.violations, operationId: x.validation.operationId })), classification: r.classification, evidence }),
+  );
+  await ctx.db.transaction(async (tx) => {
+    await tx.insert(trialsT).values({
+      id: r.trialId,
+      orgId: ctx.run.orgId,
+      runId: ctx.run.id,
+      taskId: r.taskId,
+      profileId: profile.id,
+      repeat: r.repeat,
+      status: "completed",
+      verdict: r.classification.verdict,
+      primaryCause: r.classification.primaryCause.slice(0, 2000),
+      failureSignature: r.classification.signature,
+      envErrorCause: r.classification.envErrorCause ?? null,
+      tokensIn: r.usage.inputTokens,
+      tokensOut: r.usage.outputTokens,
+      latencyMs: r.latencyMs,
+      transcriptKey: key,
+    });
+    if (r.retrieval.length)
+      await tx.insert(retrievalEvents).values(r.retrieval.map((e) => ({ trialId: r.trialId, seq: e.seq, tool: e.tool, query: e.query, chunkIds: e.chunkIds })));
+    for (const x of r.exchanges) {
+      const id = newId("exc");
+      await tx.insert(httpExchanges).values({
+        id,
+        trialId: r.trialId,
+        step: x.exchange.step,
+        method: x.exchange.request.method,
+        url: x.exchange.request.url,
+        operationId: x.validation.operationId ?? null,
+        responseStatus: x.exchange.response?.status ?? null,
+      });
+      if (x.validation.violations.length)
+        await tx.insert(violationsT).values(x.validation.violations.map((v) => ({ id: newId("vio"), exchangeId: id, type: v.type, pointer: v.pointer, schemaPointer: v.schemaPointer ?? null, detail: v.detail })));
+    }
+  });
+}
+
+/** 4. verify: aggregate per task and profile (verification itself ran inside each trial). */
+async function verify(ctx: Ctx) {
+  const ing = ctx.outputs.ingest as { baselineRunId: string | null };
+  const sel = ctx.outputs.select as { reused: string[] };
+  const rows = await ctx.db
+    .select({
+      taskId: trialsT.taskId,
+      profileId: trialsT.profileId,
+      passes: sql<number>`count(*) filter (where ${trialsT.verdict} = 'PASS')`.mapWith(Number),
+      env: sql<number>`count(*) filter (where ${trialsT.verdict} = 'ENV_ERROR')`.mapWith(Number),
+      total: sql<number>`count(*)`.mapWith(Number),
+    })
+    .from(trialsT)
+    .where(eq(trialsT.runId, ctx.run.id))
+    .groupBy(trialsT.taskId, trialsT.profileId);
+  await ctx.db.delete(taskResults).where(eq(taskResults.runId, ctx.run.id));
+  const values = rows.map((r) => ({ runId: ctx.run.id, taskId: r.taskId, profileId: r.profileId, passes: r.passes, fails: r.total - r.passes - r.env, envErrors: r.env, reused: false }));
+  if (sel.reused.length && ing.baselineRunId) {
+    const reused = await ctx.db.select().from(taskResults).where(and(eq(taskResults.runId, ing.baselineRunId), inArray(taskResults.taskId, sel.reused)));
+    values.push(...reused.map((r) => ({ ...r, runId: ctx.run.id, reused: true })));
+  }
+  if (values.length) await ctx.db.insert(taskResults).values(values);
+  return { taskResults: values.length, envErrors: rows.reduce((s, r) => s + r.env, 0) };
+}
+
+async function outcomesOf(ctx: Ctx, runId: string, profiles: ProfileConfig[]): Promise<TrialOutcome[]> {
+  const model = new Map(profiles.map((p) => [p.id, p.model]));
+  const rows = await ctx.db
+    .select({ taskId: trialsT.taskId, profileId: trialsT.profileId, verdict: trialsT.verdict, signature: trialsT.failureSignature })
+    .from(trialsT)
+    .where(eq(trialsT.runId, runId));
+  return rows.map((r) => ({ taskId: r.taskId, model: model.get(r.profileId) ?? r.profileId, verdict: r.verdict as TrialOutcome["verdict"], signature: r.signature }));
+}
+
+/** 5. regress: compare with the baseline (spec 6.7, A3 to A6). */
+async function regress(ctx: Ctx) {
+  const { config, profiles } = await loadRun(ctx);
+  const ing = ctx.outputs.ingest as { baselineRunId: string | null };
+  const sel = ctx.outputs.select as { reused: string[] };
+  const head = await outcomesOf(ctx, ctx.run.id, profiles);
+  const baseline = ing.baselineRunId ? await outcomesOf(ctx, ing.baselineRunId, profiles) : null;
+  const cmp = compareRuns(head, baseline, config.gating, new Set(sel.reused));
+  await ctx.db.delete(regressions).where(eq(regressions.runId, ctx.run.id));
+  const rows = cmp.tasks.map((t) => ({
+    runId: ctx.run.id,
+    taskId: t.taskId,
+    basePass: t.baseline?.pass ?? 0,
+    baseN: t.baseline?.n ?? 0,
+    headPass: t.head.pass,
+    headN: t.head.n,
+    pValue: t.p ?? 1,
+    status: t.status,
+    detail: { scope: t.scope, perModel: t.perModel, signatures: t.signatures, newFailureModes: t.newFailureModes, band: t.baselineBand, reused: t.reused, dropPct: t.dropPct },
+  }));
+  if (rows.length) await ctx.db.insert(regressions).values(rows);
+  return { comparison: cmp as unknown as Record<string, unknown> };
+}
+
+/** 6. attribute: explain gating, model-specific and new-failure-mode tasks (spec 6.6). */
+async function attribute(ctx: Ctx) {
+  const { snapshot } = await loadRun(ctx);
+  const cmp = (ctx.outputs.regress as { comparison: RunComparison }).comparison;
+  const sel = ctx.outputs.select as { changedChunkIds: string[] };
+  const interesting = cmp.tasks.filter((t) => !t.reused && (["gating", "model_specific", "new_failure_mode", "watch"].includes(t.status) || t.newFailureModes.length));
+  const failing = interesting.length
+    ? await ctx.db
+        .select({ id: trialsT.id, taskId: trialsT.taskId, profileId: trialsT.profileId, signature: trialsT.failureSignature, key: trialsT.transcriptKey })
+        .from(trialsT)
+        .where(and(eq(trialsT.runId, ctx.run.id), inArray(trialsT.taskId, interesting.map((t) => t.taskId))))
+    : [];
+  const explainer = ctx.services.explainer ?? new HeuristicExplainer();
+  const changed = new Set(sel.changedChunkIds);
+  const attributions: Attribution[] = [];
+  const perGroup = new Map<string, number>();
+  for (const t of failing) {
+    if (!t.signature || !t.key) continue;
+    const group = `${t.taskId}|${t.profileId}|${t.signature}`;
+    if ((perGroup.get(group) ?? 0) >= 2) continue; // two explained trials per group is enough evidence
+    perGroup.set(group, (perGroup.get(group) ?? 0) + 1);
+    const rec = JSON.parse((await ctx.blobs.get(t.key)) ?? "{}") as { evidence?: FailureEvidence };
+    if (!rec.evidence) continue;
+    attributions.push(
+      await attributeFailure({ evidence: rec.evidence, chunks: snapshot.chunks, index: snapshot.index, changedChunkIds: changed, explainer, embedder: ctx.services.embedder ?? new HashingEmbedder(), embeddings: snapshot.embeddings }),
+    );
+  }
+  const totals = new Map(cmp.tasks.map((t) => [t.taskId, new Map(t.perModel.map((m) => [m.model, m.head.n]))]));
+  const clusters = clusterFindings(attributions, totals, (sig, taskId) => {
+    if (cmp.singleModel) return "single_model";
+    return cmp.tasks.find((t) => t.taskId === taskId)?.signatures.find((s) => s.signature === sig)?.docsAttributed ? "docs" : "model";
+  });
+  await ctx.db.delete(findingsT).where(eq(findingsT.runId, ctx.run.id));
+  const gatingTasks = new Set(cmp.tasks.filter((t) => t.status === "gating").map((t) => t.taskId));
+  if (clusters.length)
+    await ctx.db.insert(findingsT).values(
+      clusters.map((c, i) => {
+        const e = c.attribution?.explanation;
+        return {
+          id: newId("fnd"),
+          orgId: ctx.run.orgId,
+          runId: ctx.run.id,
+          number: i + 1,
+          class: c.signature.split("|")[0]!,
+          scope: c.scope,
+          taskId: c.taskIds[0] ?? null,
+          operationId: c.operationId ?? null,
+          failureSignature: c.signature,
+          chunkId: c.attribution?.chunk?.id ?? null,
+          quote: e?.quote ?? null,
+          why: e ? `${e.interpretation} ${e.why_wrong}` : null,
+          fix: e?.suggested_fix ?? null,
+          category: e?.category ?? null,
+          confidence: e?.confidence ?? null,
+          attributed: !!e,
+          gating: c.scope !== "model" && c.taskIds.some((t) => gatingTasks.has(t)),
+          counts: Object.fromEntries(Object.entries(c.models).map(([m, v]) => [m, { failed: v.failing, total: v.total }])),
+          evidence: { clusterId: c.id, taskIds: c.taskIds, trialIds: c.trialIds, chunk: c.attribution?.chunk ?? null, quoteLine: c.attribution?.quoteLine ?? null, candidates: c.attribution?.candidates ?? [], explainer: explainer.id },
+        };
+      }),
+    );
+  return { findings: clusters.length, clusters: clusters as unknown as Record<string, unknown>[] };
+}
+
+/** 7. report: check-run output, run summary and conclusion, then notify. */
+async function report(ctx: Ctx) {
+  const { config, profiles } = await loadRun(ctx);
+  const cmp = (ctx.outputs.regress as { comparison: RunComparison }).comparison;
+  const clusters = (ctx.outputs.attribute as { clusters: never[] }).clusters as unknown as Parameters<typeof renderCheckRun>[0]["findings"];
+  const sel = ctx.outputs.select as { reused: string[]; selected: unknown[] };
+  const run = (await ctx.db.query.runs.findFirst({ where: eq(runs.id, ctx.run.id) }))!;
+  // A6: the requirement is on the project's configured profiles (an offline override only simulates them)
+  const providers = new Set(config.profiles.map((p) => providerOf(p.model)));
+  void profiles;
+  const check = renderCheckRun({
+    runId: run.id,
+    comparison: cmp,
+    findings: clusters,
+    repeats: run.repeats,
+    reusedTasks: sel.reused,
+    costUsd: run.costUsd,
+    reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/r/${run.id}` : undefined,
+    gatingDisabledReason: run.trigger === "pull_request" && providers.size < 2 ? "the GitHub App needs at least two profiles on different providers before it can fail a pull request (A6)." : undefined,
+  });
+  const conclusion = run.kind === "baseline" ? "success" : check.conclusion;
+  const summary = {
+    ...(run.summary ?? {}),
+    counts: cmp.summary,
+    tasksRun: sel.selected.length,
+    tasksReused: sel.reused.length,
+    models: cmp.models,
+    singleModel: cmp.singleModel,
+    findings: clusters.length,
+    check: { title: check.title, summary: check.summary, text: check.text, annotations: check.annotations.length },
+    gating: config.gating,
+  };
+  const [updated] = await ctx.db.update(runs).set({ conclusion, summary }).where(eq(runs.id, run.id)).returning();
+  await ctx.services.onReport?.(updated!, { check: { ...check, conclusion }, comparison: cmp, findings: clusters.length });
+  loaded.delete(ctx.run.id);
+  return { conclusion, title: check.title };
+}
+
+/** Stage handlers bound to a set of services. */
+export function createStageHandlers(services: RunServices): StageHandlers {
+  const handlers: StageHandlers = handlersFrom((stage) => async (ctx) => {
+    // a nested run (the baseline built for a PR) passes its own services through the deps
+    const own = ctx.services as Partial<RunServices> | undefined;
+    const c = { ...ctx, services: own?.source ? (own as RunServices) : services } as Ctx;
+    switch (stage) {
+      case "ingest":
+        return ingest(c, handlers);
+      case "select":
+        return select(c);
+      case "trials":
+        return trials(c);
+      case "verify":
+        return verify(c);
+      case "regress":
+        return regress(c);
+      case "attribute":
+        return attribute(c);
+      case "report":
+        return report(c);
+    }
+  });
+  return handlers;
+}
+
+/** Drop cached snapshots for a run (after completion). */
+export const forgetRun = (runId: string) => loaded.delete(runId);
+
+/** For local runs: serve the head (and base) from directories. */
+export const directorySource = (head: string, base?: string): SourceProvider => ({
+  checkout: async (_run, which) => ({ root: which === "base" ? (base ?? head) : head }),
+});
+
+export type { PipelineDeps };

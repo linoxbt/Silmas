@@ -6,3 +6,4 @@ export * from "./stages";
 export * from "./blob";
 export * from "./project";
 export * from "./exchange";
+export * from "./crypto";

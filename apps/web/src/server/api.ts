@@ -1,0 +1,451 @@
+import { createHmac, timingSafeEqual } from "node:crypto";
+import { z } from "zod";
+import { stringify as toYaml } from "yaml";
+import {
+  hashToken,
+  newId,
+  parseTask,
+  sealSecret,
+  taskHash,
+  type BlobStore,
+  type Kms,
+  type RunKind,
+  type TaskSpec,
+} from "@silmas/core";
+import {
+  and,
+  apiTokens,
+  asc,
+  desc,
+  eq,
+  feedback,
+  findings,
+  projects,
+  runs,
+  snapshots,
+  suites,
+  tasks as tasksT,
+  trials,
+  webhookEndpoints,
+  type Db,
+} from "@silmas/db";
+import { openSnapshot } from "@silmas/ingest";
+
+/**
+ * REST API v1 (spec 9.1). Framework-agnostic: Web `Request` in, `Response` out, so Next.js route
+ * handlers, the CLI's local server and tests all mount the same code.
+ */
+export interface ApiDeps {
+  db: Db;
+  blobs: BlobStore;
+  kms?: Kms;
+  /** start a run asynchronously (Trigger.dev in production) */
+  enqueueRun: (runId: string) => Promise<void>;
+  /** secret for signed blob URLs */
+  urlSigningKey: string;
+  /** public origin used in signed URLs */
+  baseUrl: string;
+  now?: () => number;
+}
+
+interface Principal {
+  tokenId: string;
+  orgId: string;
+  projectId: string | null;
+}
+
+class HttpError extends Error {
+  constructor(
+    readonly status: number,
+    readonly code: string,
+    message: string,
+  ) {
+    super(message);
+  }
+}
+
+const json = (status: number, body: unknown) =>
+  new Response(JSON.stringify(body, null, 2), { status, headers: { "content-type": "application/json; charset=utf-8" } });
+
+async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
+  let raw: unknown;
+  try {
+    raw = await req.json();
+  } catch {
+    throw new HttpError(400, "invalid_json", "request body must be JSON");
+  }
+  const r = schema.safeParse(raw);
+  if (!r.success) throw new HttpError(422, "invalid_request", r.error.issues.map((i) => `${i.path.join(".") || "body"}: ${i.message}`).join("; "));
+  return r.data;
+}
+
+async function authenticate(req: Request, db: Db): Promise<Principal> {
+  const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
+  if (!m) throw new HttpError(401, "unauthorized", "missing bearer token");
+  const row = await db.query.apiTokens.findFirst({ where: eq(apiTokens.hash, hashToken(m[1]!)) });
+  if (!row) throw new HttpError(401, "unauthorized", "invalid token");
+  await db.update(apiTokens).set({ lastUsedAt: new Date() }).where(eq(apiTokens.id, row.id));
+  return { tokenId: row.id, orgId: row.orgId, projectId: row.projectId };
+}
+
+/** Tenancy check (spec 12): every resource belongs to the token's org, and to its project if scoped. */
+function allow(p: Principal, res: { orgId: string; projectId?: string | null } | undefined | null, what: string) {
+  if (!res || res.orgId !== p.orgId || (p.projectId && res.projectId && res.projectId !== p.projectId)) throw new HttpError(404, "not_found", `${what} not found`);
+}
+
+async function projectFor(deps: ApiDeps, p: Principal, ref: string) {
+  const row = await deps.db.query.projects.findFirst({
+    where: ref.startsWith("prj_") ? eq(projects.id, ref) : and(eq(projects.orgId, p.orgId), eq(projects.slug, ref)),
+  });
+  allow(p, row && { orgId: row.orgId, projectId: row.id }, "project");
+  return row!;
+}
+
+async function latestSnapshot(deps: ApiDeps, projectId: string) {
+  const row = await deps.db.query.snapshots.findFirst({ where: eq(snapshots.projectId, projectId), orderBy: desc(snapshots.createdAt) });
+  if (!row) throw new HttpError(409, "no_snapshot", "the project has no snapshot yet; start a run first");
+  return openSnapshot(deps.blobs, row.manifestKey);
+}
+
+/* ------------------------------------------ signed URLs ------------------------------------------ */
+
+export function signBlobUrl(deps: Pick<ApiDeps, "urlSigningKey" | "baseUrl" | "now">, key: string, ttlSeconds = 900) {
+  const exp = Math.floor((deps.now?.() ?? Date.now()) / 1000) + ttlSeconds;
+  const sig = createHmac("sha256", deps.urlSigningKey).update(`${key}\n${exp}`).digest("hex");
+  return `${deps.baseUrl.replace(/\/$/, "")}/v1/blobs/${key.split("/").map(encodeURIComponent).join("/")}?exp=${exp}&sig=${sig}`;
+}
+
+function verifyBlobSignature(deps: ApiDeps, key: string, exp: string | null, sig: string | null) {
+  if (!exp || !sig || Number(exp) * 1000 < (deps.now?.() ?? Date.now())) return false;
+  const want = Buffer.from(createHmac("sha256", deps.urlSigningKey).update(`${key}\n${exp}`).digest("hex"));
+  const got = Buffer.from(sig);
+  return want.length === got.length && timingSafeEqual(want, got);
+}
+
+/* -------------------------------------------- schemas -------------------------------------------- */
+
+const CreateProject = z.object({
+  slug: z.string().regex(/^[a-z0-9][a-z0-9-]{1,62}$/),
+  repo: z.string().regex(/^[\w.-]+\/[\w.-]+$/).optional(),
+  default_branch: z.string().default("main"),
+  config_path: z.string().default(".silmas/silmas.yaml"),
+});
+const CreateRun = z.object({
+  project: z.string(),
+  ref: z.string().min(1),
+  docs_url: z.string().url().optional(),
+  mode: z.enum(["pr", "full"]).default("pr"),
+  base_ref: z.string().optional(),
+  repeats: z.number().int().min(1).max(20).optional(),
+});
+const PutTask = z.object({ project: z.string(), yaml: z.string().min(1) });
+const Feedback = z.object({ verdict: z.enum(["useful", "wrong"]), note: z.string().max(2000).optional() });
+const CreateWebhook = z.object({
+  project: z.string(),
+  url: z.string().url().refine((u) => u.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)/.test(u), "webhook URLs must use https"),
+  events: z.array(z.enum(["run.completed", "run.failed"])).default(["run.completed"]),
+  secret: z.string().min(16).optional(),
+});
+const Suggest = z.object({ project: z.string(), limit: z.number().int().min(1).max(50).default(10) });
+
+/* --------------------------------------------- routes --------------------------------------------- */
+
+type Handler = (req: Request, p: Principal, params: string[], url: URL) => Promise<Response>;
+
+export function createApi(deps: ApiDeps) {
+  const { db } = deps;
+  const routes: [string, RegExp, Handler][] = [
+    [
+      "POST",
+      /^\/v1\/projects$/,
+      async (req, p) => {
+        if (p.projectId) throw new HttpError(403, "forbidden", "a project-scoped token cannot create projects");
+        const b = await body(req, CreateProject);
+        const [row] = await db
+          .insert(projects)
+          .values({ id: newId("prj"), orgId: p.orgId, slug: b.slug, repo: b.repo, defaultBranch: b.default_branch, configPath: b.config_path })
+          .onConflictDoNothing()
+          .returning();
+        if (!row) throw new HttpError(409, "conflict", `project ${b.slug} already exists`);
+        return json(201, projectView(row));
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/projects\/([^/]+)$/,
+      async (_req, p, [id]) => {
+        const row = await projectFor(deps, p, id!);
+        const baseline = await db.query.runs.findFirst({
+          where: and(eq(runs.projectId, row.id), eq(runs.kind, "baseline"), eq(runs.status, "completed")),
+          orderBy: desc(runs.createdAt),
+        });
+        const srcs = await db.query.sources.findMany({ where: (s, { eq: e }) => e(s.projectId, row.id) });
+        const profs = await db.query.profiles.findMany({ where: (s, { eq: e }) => e(s.projectId, row.id) });
+        return json(200, {
+          ...projectView(row),
+          sources: srcs.map((s) => ({ id: s.id, type: s.type, locator: s.locator })),
+          profiles: profs.map((x) => ({ id: x.key, model: x.modelId, mode: x.mode, retrieval: x.retrieval })),
+          latest_baseline: baseline ? runView(baseline) : null,
+        });
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/runs$/,
+      async (req, p) => {
+        const b = await body(req, CreateRun);
+        const project = await projectFor(deps, p, b.project);
+        const kind: RunKind = b.mode === "pr" ? "pr" : b.ref === project.defaultBranch ? "baseline" : "manual";
+        const [row] = await db
+          .insert(runs)
+          .values({
+            id: newId("run"),
+            orgId: project.orgId,
+            projectId: project.id,
+            trigger: "api",
+            kind,
+            repeats: b.repeats ?? (kind === "pr" ? 5 : 10),
+            ref: b.ref,
+            summary: { docsUrl: b.docs_url ?? null, baseRef: b.base_ref ?? project.defaultBranch },
+          })
+          .returning();
+        await deps.enqueueRun(row!.id);
+        return json(202, runView(row!));
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/runs\/([^/]+)$/,
+      async (_req, p, [id]) => json(200, runView(await runFor(p, id!))),
+    ],
+    [
+      "GET",
+      /^\/v1\/runs\/([^/]+)\/findings$/,
+      async (_req, p, [id]) => {
+        const run = await runFor(p, id!);
+        const rows = await db.select().from(findings).where(eq(findings.runId, run.id)).orderBy(asc(findings.number));
+        return json(200, {
+          data: rows.map((f) => ({
+            id: f.id,
+            number: `F-${String(f.number).padStart(4, "0")}`,
+            class: f.class,
+            scope: f.scope,
+            gating: f.gating,
+            task: f.taskId,
+            operation: f.operationId,
+            signature: f.failureSignature,
+            attributed: f.attributed,
+            passage: f.chunkId ? { chunk_id: f.chunkId, quote: f.quote, ...(f.evidence as any)?.chunk, line: (f.evidence as any)?.quoteLine } : null,
+            why: f.why,
+            fix: f.fix,
+            category: f.category,
+            confidence: f.confidence,
+            counts: f.counts,
+          })),
+        });
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/runs\/([^/]+)\/trials$/,
+      async (_req, p, [id], url) => {
+        const run = await runFor(p, id!);
+        const conds = [eq(trials.runId, run.id)];
+        if (url.searchParams.get("task")) conds.push(eq(trials.taskId, url.searchParams.get("task")!));
+        if (url.searchParams.get("profile")) conds.push(eq(trials.profileId, url.searchParams.get("profile")!));
+        const rows = await db.select().from(trials).where(and(...conds)).orderBy(asc(trials.taskId), asc(trials.profileId), asc(trials.repeat));
+        return json(200, {
+          data: rows.map((t) => ({
+            id: t.id,
+            task: t.taskId,
+            profile: t.profileId,
+            repeat: t.repeat,
+            verdict: t.verdict,
+            cause: t.primaryCause,
+            signature: t.failureSignature,
+            tokens: { input: t.tokensIn, output: t.tokensOut },
+            latency_ms: t.latencyMs,
+            transcript: `${deps.baseUrl.replace(/\/$/, "")}/v1/trials/${t.id}/transcript`,
+          })),
+        });
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/trials\/([^/]+)\/transcript$/,
+      async (_req, p, [id]) => {
+        const t = await db.query.trials.findFirst({ where: eq(trials.id, id!) });
+        const run = t && (await db.query.runs.findFirst({ where: eq(runs.id, t.runId) }));
+        allow(p, run && { orgId: t!.orgId, projectId: run.projectId }, "trial");
+        if (!t!.transcriptKey) throw new HttpError(404, "not_found", "no transcript stored for this trial");
+        return json(200, { url: signBlobUrl(deps, t!.transcriptKey), expires_in: 900 });
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/tasks\/suggest$/,
+      async (req, p) => {
+        const b = await body(req, Suggest);
+        const project = await projectFor(deps, p, b.project);
+        const snap = await latestSnapshot(deps, project.id);
+        const covered = new Set<string>();
+        const suite = await db.query.suites.findFirst({ where: eq(suites.projectId, project.id), orderBy: desc(suites.createdAt) });
+        if (suite)
+          for (const t of await db.select().from(tasksT).where(eq(tasksT.suiteId, suite.id)))
+            for (const s of parseTask(t.yaml).expect.steps) covered.add(s.operation);
+        const suggestions = snap.index.operations
+          .filter((o) => !covered.has(o.operationId))
+          .slice(0, b.limit)
+          .map((o) => suggestTask(o, snap.index.servers[0]));
+        return json(200, { data: suggestions });
+      },
+    ],
+    [
+      "PUT",
+      /^\/v1\/tasks\/([^/]+)$/,
+      async (req, p, [id]) => {
+        const b = await body(req, PutTask);
+        const project = await projectFor(deps, p, b.project);
+        let task: TaskSpec;
+        try {
+          task = parseTask(b.yaml);
+        } catch (e) {
+          throw new HttpError(422, "invalid_task", (e as Error).message.slice(0, 2000));
+        }
+        if (task.id !== id) throw new HttpError(422, "invalid_task", `task id ${task.id} does not match the URL (${id})`);
+        const snap = await latestSnapshot(deps, project.id);
+        const known = new Set(snap.index.operations.map((o) => o.operationId));
+        const unknown = task.expect.steps.map((s) => s.operation).filter((o) => !known.has(o));
+        if (unknown.length) throw new HttpError(422, "unknown_operation", `not in the operation index: ${unknown.join(", ")}`);
+        // API-managed tasks live in the project's draft suite until they are committed to the repo
+        let draft = await db.query.suites.findFirst({ where: and(eq(suites.projectId, project.id), eq(suites.version, "draft")) });
+        draft ??= (await db.insert(suites).values({ id: newId("ste"), orgId: project.orgId, projectId: project.id, version: "draft" }).returning())[0]!;
+        await db
+          .insert(tasksT)
+          .values({ suiteId: draft.id, orgId: project.orgId, taskId: task.id, yaml: b.yaml, hash: taskHash(task), tags: task.tags, alwaysRun: task.always_run })
+          .onConflictDoUpdate({ target: [tasksT.suiteId, tasksT.taskId], set: { yaml: b.yaml, hash: taskHash(task), tags: task.tags, alwaysRun: task.always_run } });
+        return json(200, { id: task.id, hash: taskHash(task), suite: "draft" });
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/findings\/([^/]+)\/feedback$/,
+      async (req, p, [id]) => {
+        const b = await body(req, Feedback);
+        const f = await db.query.findings.findFirst({ where: eq(findings.id, id!) });
+        const run = f && (await db.query.runs.findFirst({ where: eq(runs.id, f.runId) }));
+        allow(p, run && { orgId: f!.orgId, projectId: run.projectId }, "finding");
+        const [row] = await db.insert(feedback).values({ id: newId("fbk"), findingId: f!.id, verdict: b.verdict, note: b.note }).returning();
+        return json(201, { id: row!.id, finding: f!.id, verdict: row!.verdict });
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/webhooks$/,
+      async (req, p) => {
+        const b = await body(req, CreateWebhook);
+        const project = await projectFor(deps, p, b.project);
+        if (!deps.kms) throw new HttpError(503, "kms_unavailable", "secret storage is not configured");
+        const secret = b.secret ?? `whsec_${newId("x").slice(2)}${newId("y").slice(2)}`;
+        const sealed = await sealSecret(deps.kms, secret);
+        const [row] = await db
+          .insert(webhookEndpoints)
+          .values({ id: newId("whk"), orgId: project.orgId, projectId: project.id, url: b.url, secretCiphertext: sealed.ciphertext, dekWrapped: sealed.dekWrapped, events: b.events })
+          .returning();
+        // the secret is returned once, only when Silmas generated it
+        return json(201, { id: row!.id, url: row!.url, events: row!.events, ...(b.secret ? {} : { secret }) });
+      },
+    ],
+  ];
+
+  async function runFor(p: Principal, id: string) {
+    const run = await db.query.runs.findFirst({ where: eq(runs.id, id) });
+    allow(p, run, "run");
+    return run!;
+  }
+
+  return async function handle(req: Request): Promise<Response> {
+    const url = new URL(req.url);
+    try {
+      // signed blob downloads authenticate by signature, not bearer token
+      const blob = /^\/v1\/blobs\/(.+)$/.exec(url.pathname);
+      if (blob && req.method === "GET") {
+        const key = blob[1]!.split("/").map(decodeURIComponent).join("/");
+        if (!verifyBlobSignature(deps, key, url.searchParams.get("exp"), url.searchParams.get("sig"))) throw new HttpError(403, "forbidden", "invalid or expired signature");
+        const data = await deps.blobs.get(key);
+        if (data === null) throw new HttpError(404, "not_found", "blob not found");
+        return new Response(data, { headers: { "content-type": key.endsWith(".json") ? "application/json" : "application/octet-stream" } });
+      }
+      const route = routes.find(([m, re]) => m === req.method && re.test(url.pathname));
+      if (!route) {
+        const any = routes.some(([, re]) => re.test(url.pathname));
+        throw new HttpError(any ? 405 : 404, any ? "method_not_allowed" : "not_found", `${req.method} ${url.pathname}`);
+      }
+      const principal = await authenticate(req, db);
+      return await route[2](req, principal, route[1].exec(url.pathname)!.slice(1), url);
+    } catch (e) {
+      if (e instanceof HttpError) return json(e.status, { error: { code: e.code, message: e.message } });
+      console.error(e);
+      return json(500, { error: { code: "internal", message: "internal error" } });
+    }
+  };
+}
+
+function projectView(p: typeof projects.$inferSelect) {
+  return { id: p.id, slug: p.slug, repo: p.repo, default_branch: p.defaultBranch, config_path: p.configPath, created_at: p.createdAt };
+}
+
+export function runView(r: typeof runs.$inferSelect) {
+  const s = (r.summary ?? {}) as Record<string, any>;
+  return {
+    id: r.id,
+    project: r.projectId,
+    kind: r.kind,
+    trigger: r.trigger,
+    status: r.status,
+    stage: r.stage,
+    conclusion: r.conclusion,
+    ref: r.ref,
+    head_sha: r.headSha,
+    pr_number: r.prNumber,
+    repeats: r.repeats,
+    baseline_run: r.baselineRunId,
+    counts: s.counts ?? null,
+    tasks: { run: s.tasksRun ?? null, reused: s.tasksReused ?? null },
+    findings: s.findings ?? null,
+    title: s.check?.title ?? null,
+    cost_usd: Math.round(r.costUsd * 10000) / 10000,
+    error: r.error,
+    created_at: r.createdAt,
+    finished_at: r.finishedAt,
+  };
+}
+
+/** A starting task for an uncovered operation; the owner edits the prompt before committing it. */
+export function suggestTask(o: { operationId: string; method: string; pathTemplate: string; summary?: string; params: { name: string; in: string; required: boolean }[] }, server?: string) {
+  const what = (o.summary ?? o.operationId.replace(/([a-z])([A-Z])/g, "$1 $2")).replace(/\.$/, "");
+  const spec = {
+    id: o.operationId.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase(),
+    title: what,
+    prompt: `Using the API${server ? ` at ${server}` : ""}, ${what.charAt(0).toLowerCase()}${what.slice(1)}. The API key is in API_KEY.`,
+    tags: ["suggested"],
+    expect: {
+      steps: [
+        {
+          operation: o.operationId,
+          ...(o.params.some((p) => p.in === "path") ? { path: Object.fromEntries(o.params.filter((p) => p.in === "path").map((p) => [p.name, { exists: true }])) } : {}),
+        },
+      ],
+      max_requests: 4,
+    },
+  };
+  return { operation: o.operationId, method: o.method, path: o.pathTemplate, yaml: toYaml(spec) };
+}
+
+/** Create an API token for an org (and optionally one project). Returns the plaintext once. */
+export async function issueApiToken(db: Db, orgId: string, opts: { projectId?: string; name?: string } = {}) {
+  const { newApiToken } = await import("@silmas/core");
+  const token = newApiToken();
+  await db.insert(apiTokens).values({ id: newId("tok"), orgId, projectId: opts.projectId ?? null, name: opts.name ?? "token", hash: hashToken(token) });
+  return token;
+}

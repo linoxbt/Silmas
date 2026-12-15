@@ -1,7 +1,11 @@
-import { FsBlobStore } from "@silmas/core";
+import { FsBlobStore, LocalKms, type Kms } from "@silmas/core";
 import { createDb } from "@silmas/db";
+import { AiSdkEmbedder, HashingEmbedder, type Embedder } from "@silmas/ingest";
+import { AiSdkExplainer, HeuristicExplainer, type Explainer } from "@silmas/analysis";
+import { resolveEmbeddingModel, resolveModel } from "@silmas/agents";
 import type { PipelineDeps, StageHandlers } from "./pipeline/context";
-import { emptyHandlers } from "./pipeline/execute";
+import { createStageHandlers, directorySource, type RunServices, type SourceProvider } from "./pipeline/stages";
+import { deliverRunWebhooks } from "./notify";
 
 let deps: PipelineDeps | undefined;
 
@@ -15,6 +19,39 @@ export async function productionDeps(): Promise<PipelineDeps> {
   return deps;
 }
 
-export async function productionHandlers(_deps: PipelineDeps): Promise<StageHandlers> {
-  return emptyHandlers;
+/** Hooks other modules register (the GitHub App adds its source provider and check-run reporter). */
+export const runtimeHooks: {
+  source?: SourceProvider;
+  onReport?: RunServices["onReport"];
+} = {};
+
+function kmsFromEnv(): Kms | undefined {
+  try {
+    return new LocalKms();
+  } catch {
+    return undefined;
+  }
+}
+
+/** Model-backed services when keys are configured; deterministic local ones otherwise. */
+export function servicesFromEnv(): Omit<RunServices, "source"> {
+  const embedModel = process.env.SILMAS_EMBEDDING_MODEL; // e.g. openai/text-embedding-3-small
+  const explainModel = process.env.SILMAS_EXPLAIN_MODEL; // e.g. anthropic/claude-sonnet-5-5
+  const embedder: Embedder = embedModel ? new AiSdkEmbedder(embedModel, resolveEmbeddingModel(embedModel)) : new HashingEmbedder();
+  const explainer: Explainer = explainModel ? new AiSdkExplainer(explainModel, resolveModel(explainModel)) : new HeuristicExplainer();
+  return { embedder, explainer, concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 20) };
+}
+
+export async function productionHandlers(d: PipelineDeps): Promise<StageHandlers> {
+  const source = runtimeHooks.source ?? (process.env.SILMAS_SOURCE_DIR ? directorySource(process.env.SILMAS_SOURCE_DIR, process.env.SILMAS_BASE_DIR) : undefined);
+  if (!source) throw new Error("no source provider: install the GitHub App integration or set SILMAS_SOURCE_DIR");
+  const kms = kmsFromEnv();
+  return createStageHandlers({
+    ...servicesFromEnv(),
+    source,
+    onReport: async (run, report) => {
+      await runtimeHooks.onReport?.(run, report);
+      if (kms) await deliverRunWebhooks(d.db, kms, run);
+    },
+  });
 }
