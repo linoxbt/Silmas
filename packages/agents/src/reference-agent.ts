@@ -62,10 +62,30 @@ export class ReferencePlanAgent implements PlanAgent {
       const words = splitWords(exp.operation);
       let section = "";
       if (docs.condition !== "full-context") {
-        const hits = await search(`${words.join(" ")} ${variant === "beta" ? "" : task.title}`.trim());
-        for (const hit of hits.slice(0, 2)) {
-          if (!pages.has(hit.chunk_id)) read(hit.chunk_id);
-          section += "\n" + (pages.get(hit.chunk_id) ?? "");
+        // alpha searches with the task's title for context and then the bare operation; beta only the operation
+        const queries = variant === "beta" ? [words.join(" ")] : [`${words.join(" ")} ${task.title}`, words.join(" ")];
+        for (const q of queries) {
+          // like a reader scanning results, prefer headings that name the resource
+          const nounRe = new RegExp(words.slice(1).map((w) => w.replace(/s$/, "")).join("|"), "i");
+          const verbRe = new RegExp(VERB_SYNONYMS[words[0]!] ?? words[0]!, "i");
+          const named = (title: string) => {
+            const tail = title.split(">").at(-1) ?? "";
+            return (nounRe.test(tail) ? 1 : 0) + (verbRe.test(tail) ? 1 : 0);
+          };
+          const hits = (await search(q)).map((h, i) => ({ h, i, named: named(h.title) }));
+          hits.sort((a, b) => b.named - a.named || a.i - b.i);
+          for (const { h: hit } of hits.slice(0, 2)) {
+            if (!pages.has(hit.chunk_id)) read(hit.chunk_id);
+            section += "\n" + (pages.get(hit.chunk_id) ?? "");
+          }
+        }
+        // look up parameters the task needs that nothing read so far mentions (e.g. a page-size limit)
+        for (const k of Object.keys(exp.query ?? {})) {
+          if (mentions(knowledge, k)) continue;
+          for (const hit of (await search(`${k} parameter`)).slice(0, 3)) {
+            if (!pages.has(hit.chunk_id)) read(hit.chunk_id);
+            if (mentions(knowledge, k)) break;
+          }
         }
       }
       const pageText = knowledge;
@@ -113,6 +133,10 @@ const VERB_METHOD: Record<string, PlanStep["method"]> = {
   update: "PATCH", change: "PATCH", delete: "DELETE", remove: "DELETE",
 };
 
+const VERB_SYNONYMS: Record<string, string> = {
+  get: "get|retrieve|fetch", search: "search|find", list: "list", create: "create|add|new", attach: "attach|add",
+};
+
 interface Endpoint {
   method: PlanStep["method"];
   path: string;
@@ -141,12 +165,17 @@ function findEndpoint(words: string[], exp: ExpectStep, section: string, page: s
     const nounHit = e.path.replace(/[{}]/g, "").includes(stem) || nouns.some((n) => e.path.split("/").some((seg) => seg.replace(/s$/, "") === n.replace(/s$/, "")));
     if (!nounHit) continue; // an endpoint for a different resource is never the answer
     s += 2;
-    if (needsParam === e.path.includes("{")) s += 1;
+    // an ID the task supplies needs a slot for it; a documented slot the task does not obviously fill is fine
+    const hasParam = e.path.includes("{");
+    s += needsParam === hasParam ? 1 : needsParam ? -2 : -1;
+    // the resource acted on is the last literal segment (POST /v1/customers, not /v1/customers/{id}/payment_methods)
+    const last = e.path.split("/").filter((x) => x && !x.startsWith("{")).at(-1) ?? "";
+    if (last.replace(/s$/, "") === stem || nouns.some((n) => last.replace(/s$/, "") === n.replace(/s$/, ""))) s += 1;
     if (words.includes("search") !== e.path.includes("search")) s -= 2;
     if (e.inSection) s += 1;
     if (!best || s > best.s) best = { e, s };
   }
-  if (best && best.s >= 5) return { method: best.e.method as PlanStep["method"], path: best.e.path.replace(/\/$/, ""), guessed: false };
+  if (best && best.s >= 6) return { method: best.e.method as PlanStep["method"], path: best.e.path.replace(/\/$/, ""), guessed: false };
   // no usable mention: guess a RESTful path from the operation name (this is how phantom endpoints happen)
   const plural = nouns.join("_").replace(/([^s])$/, "$1s");
   return { method, path: `/v1/${plural}${needsParam ? "/{id}" : ""}`, guessed: true };
@@ -254,7 +283,8 @@ function buildRequest(a: {
     for (const [re, prefix] of ID_FIELDS) {
       const id = re.exec(a.prompt)?.[0];
       if (!id) continue;
-      const line = knowledge.split("\n").find((l) => l.includes(`\`${prefix}`) && /^\|\s*`\w+`/.test(l.trim()));
+      // only the field tables of the pages read for this operation, not every page seen so far
+      const line = (a.section || knowledge).split("\n").find((l) => l.includes(`\`${prefix}`) && /^\|\s*`\w+`/.test(l.trim()));
       const field = line && /`(\w+)`/.exec(line)?.[1];
       if (field && !(field in obj) && !Object.values(obj).includes(id)) obj[field] = id;
     }

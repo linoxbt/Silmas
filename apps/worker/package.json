@@ -23,6 +23,7 @@
   },
   "devDependencies": {
     "@silmas/agents": "workspace:*",
+    "@silmas/analysis": "workspace:*",
     "@silmas/golden-api": "workspace:*",
     "ai": "^7.1.6"
   }
