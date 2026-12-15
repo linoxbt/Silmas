@@ -1,4 +1,9 @@
-# Silmas
+<h1>
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="brand/silmas-logo-reverse.svg">
+    <img src="brand/silmas-logo.svg" alt="Silmas" height="44">
+  </picture>
+</h1>
 
 Continuous integration testing for AI-powered API integrations. When API documentation or specifications change,
 Silmas reruns realistic integration tasks with AI agents, executes and validates their requests, and fails the pull
@@ -57,6 +62,7 @@ A run where most trials hit environment errors (missing keys, provider outage) i
 | `apps/recorder` | egress recorder (gateway and proxy modes, HTTPS interception) |
 | `apps/worker` | pipeline stages, Trigger.dev task, local runs, golden evaluation |
 | `apps/web` | Next.js landing page (`/`), dashboard (`/projects`), REST API (`/v1`), GitHub webhook endpoint |
+| `brand` | Logo files, app icons and usage guide |
 | `apps/cli` | `silmas` command line |
 | `apps/action` | GitHub Action |
 | `fixtures/golden-api` | a small payments API with 20 tasks and 6 seeded documentation defects |
