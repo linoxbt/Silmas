@@ -10,6 +10,8 @@
   },
   "dependencies": {
     "@silmas/core": "workspace:*",
-    "@silmas/ingest": "workspace:*"
+    "@silmas/ingest": "workspace:*",
+    "ai": "^7.1.6",
+    "zod": "^4.6.7"
   }
 }
