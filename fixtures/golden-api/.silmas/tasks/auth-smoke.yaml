@@ -1,0 +1,13 @@
+id: auth-smoke
+title: Authenticated read
+prompt: |
+  Using the Acme Payments API, list customers to confirm my API key works. The key is in ACME_API_KEY.
+tags: [authentication]
+difficulty: easy
+always_run: true
+expect:
+  steps:
+    - operation: listCustomers
+      headers:
+        authorization: { matches: "^Bearer \\S+$" }
+  max_requests: 2

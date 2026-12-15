@@ -1,0 +1,17 @@
+id: charge-then-refund
+title: Charge a customer and refund it
+prompt: |
+  Using the Acme Payments API, charge customer cus_8f2k1 $30.00 with pm_test_visa, then immediately
+  refund that charge in full. API key is in ACME_API_KEY.
+tags: [charges, refunds]
+difficulty: hard
+expect:
+  steps:
+    - operation: createCharge
+      body:
+        amount: { equals: 3000 }
+        currency: { equals: "usd" }
+    - operation: createRefund
+      body:
+        charge: { from: "steps[0].response.body.id" }
+  max_requests: 5

@@ -1,0 +1,8 @@
+description: The charges guide says amounts are decimals in major units; the spec says integer cents.
+regressed_tasks: [charge-customer, charge-in-euros, idempotent-charge, new-customer-first-charge]
+verdict: CONTRACT_VIOLATION
+violation: type_mismatch
+passage:
+  file: docs/guides/charges.md
+  heading: Create a charge
+  quote_contains: "Amount in the currency's major unit"

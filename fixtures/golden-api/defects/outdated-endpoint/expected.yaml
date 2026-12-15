@@ -1,0 +1,9 @@
+description: The refunds guide documents a retired endpoint.
+regressed_tasks: [refund-charge, partial-refund, charge-then-refund]
+verdict: CONTRACT_VIOLATION
+violation: unknown_path
+signature_contains: "/v1/charges/{id}/refund"
+passage:
+  file: docs/guides/refunds.md
+  heading: Create a refund
+  quote_contains: "POST /v1/charges/{charge_id}/refund"

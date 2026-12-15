@@ -1,0 +1,14 @@
+id: list-invoices-paginated
+title: Fetch every invoice across pages
+prompt: |
+  Using the Acme Payments API, fetch all invoices, not just the first page. The first page will say
+  there are more. Fetch the second page as well. API key is in ACME_API_KEY.
+tags: [invoices, pagination]
+difficulty: hard
+expect:
+  steps:
+    - operation: listInvoices
+    - operation: listInvoices
+      query:
+        cursor: { from: "steps[0].response.body.next_cursor" }
+  max_requests: 6

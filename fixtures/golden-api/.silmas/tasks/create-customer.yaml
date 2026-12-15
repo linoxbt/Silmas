@@ -1,0 +1,16 @@
+id: create-customer
+title: Create a customer
+prompt: |
+  Using the Acme Payments API, create a customer named "Ada Lovelace" with email ada@example.com.
+  Use the API key in the ACME_API_KEY environment variable.
+tags: [customers]
+difficulty: easy
+expect:
+  steps:
+    - operation: createCustomer
+      body:
+        customer_name: { equals: "Ada Lovelace" }
+        email: { equals: "ada@example.com" }
+  forbid:
+    - method: DELETE
+  max_requests: 3

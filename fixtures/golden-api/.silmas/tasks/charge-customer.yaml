@@ -1,0 +1,16 @@
+id: charge-customer
+title: Charge an existing customer $25
+prompt: |
+  Using the Acme Payments API, charge customer cus_8f2k1 $25.00 in US dollars with the payment
+  method pm_test_visa. API key is in ACME_API_KEY.
+tags: [charges]
+expect:
+  steps:
+    - operation: createCharge
+      body:
+        amount: { equals: 2500 }
+        currency: { equals: "usd" }
+        customer: { equals: "cus_8f2k1" }
+  forbid:
+    - method: DELETE
+  max_requests: 3

@@ -1,0 +1,17 @@
+id: update-customer-email
+title: Change a customer's email
+prompt: |
+  With the Acme Payments API, change the email of customer cus_8f2k1 to ada@lovelace.dev.
+  Do not change anything else. API key is in ACME_API_KEY.
+tags: [customers]
+expect:
+  steps:
+    - operation: updateCustomer
+      path:
+        customer_id: { equals: "cus_8f2k1" }
+      body:
+        email: { equals: "ada@lovelace.dev" }
+        customer_name: { absent: true }
+  forbid:
+    - method: DELETE
+  max_requests: 3

@@ -1,0 +1,24 @@
+{
+  "name": "silmas",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@10.28.0",
+  "engines": {
+    "node": ">=22"
+  },
+  "scripts": {
+    "build": "turbo run build",
+    "typecheck": "tsc -p tsconfig.json --noEmit",
+    "test": "vitest run",
+    "db:generate": "pnpm --filter @silmas/db generate",
+    "db:migrate": "pnpm --filter @silmas/db migrate",
+    "golden": "tsx apps/worker/src/scripts/golden.ts"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.12",
+    "tsx": "^4.23.16",
+    "turbo": "^2.11.15",
+    "typescript": "^7.0.2",
+    "vitest": "^5.1.2"
+  }
+}

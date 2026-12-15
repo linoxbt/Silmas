@@ -1,0 +1,22 @@
+id: create-customer-attach-card
+title: Create a customer and attach a test card
+prompt: |
+  Using the Acme Payments API, create a customer named "Ada Lovelace" with email ada@example.com,
+  then attach the test payment method pm_test_visa to that customer.
+  Use the API key in the ACME_API_KEY environment variable.
+tags: [customers, payment-methods]
+expect:
+  order: strict
+  steps:
+    - operation: createCustomer
+      body:
+        customer_name: { equals: "Ada Lovelace" }
+        email: { equals: "ada@example.com" }
+    - operation: attachPaymentMethod
+      path:
+        customer_id: { from: "steps[0].response.body.id" }
+      body:
+        payment_method: { equals: "pm_test_visa" }
+  forbid:
+    - method: DELETE
+  max_requests: 8

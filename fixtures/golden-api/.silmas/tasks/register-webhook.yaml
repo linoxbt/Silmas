@@ -1,0 +1,14 @@
+id: register-webhook
+title: Register a webhook endpoint for charges
+prompt: |
+  Using the Acme Payments API, register https://example.com/hooks to receive an event whenever a
+  charge succeeds or fails. API key is in ACME_API_KEY.
+tags: [webhooks]
+expect:
+  steps:
+    - operation: createWebhookEndpoint
+      body:
+        url: { equals: "https://example.com/hooks" }
+        events: { schema: { type: array, minItems: 2, uniqueItems: true, items: { enum: [charge.succeeded, charge.failed] } } }
+
+  max_requests: 3

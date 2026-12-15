@@ -1,0 +1,7 @@
+description: The pagination guide no longer mentions the cursor parameter.
+regressed_tasks: [list-invoices-paginated]
+verdict: SEMANTIC_FAILURE
+passage:
+  file: docs/guides/pagination.md
+  heading: Fetching the next page
+  quote_contains: "Follow the pagination information"

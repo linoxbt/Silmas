@@ -1,0 +1,15 @@
+id: get-charge
+title: Check a charge's status
+prompt: |
+  Using the Acme Payments API, look up charge ch_3kd9a and tell me whether it succeeded.
+  API key is in ACME_API_KEY.
+tags: [charges]
+difficulty: easy
+expect:
+  steps:
+    - operation: getCharge
+      path:
+        charge_id: { equals: "ch_3kd9a" }
+  forbid:
+    - method: POST
+  max_requests: 2

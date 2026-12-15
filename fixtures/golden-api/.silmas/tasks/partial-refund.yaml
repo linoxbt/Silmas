@@ -1,0 +1,12 @@
+id: partial-refund
+title: Refund part of a charge
+prompt: |
+  Using the Acme Payments API, refund $5.00 of the charge ch_3kd9a. API key is in ACME_API_KEY.
+tags: [refunds]
+expect:
+  steps:
+    - operation: createRefund
+      body:
+        charge: { equals: "ch_3kd9a" }
+        amount: { equals: 500 }
+  max_requests: 3

@@ -1,0 +1,13 @@
+id: charge-in-euros
+title: Charge an existing customer in euros
+prompt: |
+  Using the Acme Payments API, charge customer cus_8f2k1 €12.50. API key is in ACME_API_KEY.
+tags: [charges]
+expect:
+  steps:
+    - operation: createCharge
+      body:
+        amount: { equals: 1250 }
+        currency: { equals: "eur" }
+        customer: { equals: "cus_8f2k1" }
+  max_requests: 3

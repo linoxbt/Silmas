@@ -1,0 +1,20 @@
+{
+  "name": "@silmas/agents",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "main": "./src/index.ts",
+  "types": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts"
+  },
+  "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.121",
+    "@ai-sdk/google": "^4.0.140",
+    "@ai-sdk/openai": "^4.0.135",
+    "@silmas/core": "workspace:*",
+    "@silmas/ingest": "workspace:*",
+    "ai": "^7.1.6",
+    "zod": "^4.6.7"
+  }
+}

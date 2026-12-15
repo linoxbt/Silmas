@@ -1,0 +1,8 @@
+description: The authentication page names the wrong header.
+regressed_tasks: [auth-smoke, create-customer, charge-customer, refund-charge]
+verdict: AUTH_FAILURE
+violation: auth_scheme_mismatch
+passage:
+  file: docs/authentication.md
+  heading: Sending your key
+  quote_contains: "X-Api-Key"
