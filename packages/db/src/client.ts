@@ -4,9 +4,10 @@ import * as schema from "./schema";
 
 export type Db = PostgresJsDatabase<typeof schema> & { $client: postgres.Sql };
 
-export function createDb(url = process.env.DATABASE_URL): Db {
+/** DATABASE_URL, or NETLIFY_DB_URL when the app runs on Netlify Database. */
+export function createDb(url = process.env.DATABASE_URL ?? process.env.NETLIFY_DB_URL): Db {
   if (!url) throw new Error("DATABASE_URL is not set");
-  const client = postgres(url, { max: 10, onnotice: () => {} });
+  const client = postgres(url, { max: Number(process.env.SILMAS_DB_POOL ?? 10), onnotice: () => {} });
   return drizzle(client, { schema }) as Db;
 }
 

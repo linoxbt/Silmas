@@ -1,0 +1,14 @@
+# Netlify build for the Silmas web app (Next.js, OpenNext adapter).
+# Secrets (SILMAS_MASTER_KEY, SILMAS_URL_SIGNING_KEY, model keys, GitHub App keys) are set in the
+# Netlify UI or CLI, never here: values in this file are build-only and committed.
+[build]
+  base = "apps/web"
+  command = "pnpm run build"
+  publish = ".next"
+
+[build.environment]
+  NODE_VERSION = "22"
+  NEXT_TELEMETRY_DISABLED = "1"
+
+[functions]
+  node_bundler = "esbuild"

@@ -11,3 +11,4 @@ coverage/
 !apps/action/dist/
 *.tsbuildinfo
 __pycache__/
+.netlify/
