@@ -6,7 +6,9 @@
   "scripts": {
     "dev": "next dev",
     "build": "next build",
-    "start": "next start"
+    "start": "next start",
+    "typecheck": "tsc --noEmit",
+    "bootstrap": "tsx scripts/bootstrap.ts"
   },
   "dependencies": {
     "@silmas/analysis": "workspace:*",
@@ -14,6 +16,7 @@
     "@silmas/db": "workspace:*",
     "@silmas/github": "workspace:*",
     "@silmas/ingest": "workspace:*",
+    "@trigger.dev/sdk": "^4.9.8",
     "next": "^16.5.2",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",

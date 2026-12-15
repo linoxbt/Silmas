@@ -39,7 +39,12 @@ export function servicesFromEnv(): Omit<RunServices, "source"> {
   const explainModel = process.env.SILMAS_EXPLAIN_MODEL; // e.g. anthropic/claude-sonnet-5-5
   const embedder: Embedder = embedModel ? new AiSdkEmbedder(embedModel, resolveEmbeddingModel(embedModel)) : new HashingEmbedder();
   const explainer: Explainer = explainModel ? new AiSdkExplainer(explainModel, resolveModel(explainModel)) : new HeuristicExplainer();
-  return { embedder, explainer, concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 20) };
+  return {
+    embedder,
+    explainer,
+    concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 20),
+    offlineAgents: process.env.SILMAS_OFFLINE_AGENTS === "1",
+  };
 }
 
 export async function productionHandlers(d: PipelineDeps): Promise<StageHandlers> {

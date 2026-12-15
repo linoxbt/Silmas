@@ -24,10 +24,10 @@ describe("phase 8: GitHub Action", () => {
       expect((init.headers as any).authorization).toBe("Bearer slm_secret");
       if (init.method === "POST") {
         posted = JSON.parse(init.body as string);
-        return Response.json({ data: { id: "run_9" } }, { status: 202 });
+        return Response.json({ id: "run_9" }, { status: 202 });
       }
       if (url.endsWith("/findings")) return Response.json({ data: [] });
-      return Response.json({ data: { id: "run_9", status: "completed", conclusion: "failure", title: "Silmas: 2 regressions" } });
+      return Response.json({ id: "run_9", status: "completed", conclusion: "failure", title: "Silmas: 2 regressions" });
     }) as unknown as typeof fetch;
     const log: string[] = [];
     expect(await runAction({ env, fetchFn, sleep: async () => {}, log: (s) => log.push(s) })).toBe(1);

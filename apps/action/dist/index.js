@@ -12,9 +12,9 @@ async function waitForRun(c, id, timeoutMinutes, io) {
   const sleep = io.sleep ?? ((ms) => new Promise((r) => setTimeout(r, ms)));
   let stage = "";
   for (let delay = 2e3; ; delay = Math.min(delay * 1.5, 15e3)) {
-    const { data } = await c.call("GET", `/v1/runs/${id}`);
+    const data = await c.call("GET", `/v1/runs/${id}`);
     if (data.stage && data.stage !== stage) io.err(`  ${stage = data.stage}\u2026`);
-    if (["succeeded", "failed", "cancelled"].includes(data.status)) return data;
+    if (["completed", "failed", "cancelled"].includes(data.status)) return data;
     if (Date.now() > deadline) throw new Error(`run ${id} still ${data.status} after ${timeoutMinutes} minutes`);
     await sleep(delay);
   }
@@ -22,11 +22,19 @@ async function waitForRun(c, id, timeoutMinutes, io) {
 function formatRun(run, findings, url) {
   const lines = [`${run.title ?? `Silmas run ${run.id}`}`, `conclusion: ${run.conclusion ?? run.status}`];
   if (run.tasks?.run != null) lines.push(`tasks: ${run.tasks.run} run, ${run.tasks.reused ?? 0} reused from baseline`);
-  for (const f of findings) lines.push(`
-[${f.id}] ${f.title ?? f.kind}`, `  ${f.file ?? ""}${f.heading ? ` > ${f.heading}` : ""}`, f.quote ? `  "${f.quote}"` : "", f.explanation ? `  ${f.explanation}` : "");
+  for (const f of findings) {
+    const p = f.passage ?? {};
+    const where = p.filePath ? `${p.filePath}${p.line ? `:${p.line}` : ""}${p.headingPath?.length ? ` > ${p.headingPath.join(" > ")}` : ""}` : "";
+    lines.push(`
+[${f.number ?? f.id}] ${f.gating ? "GATING " : ""}${(f.class ?? "").replace(/_/g, " ")}${f.operation ? ` in ${f.operation}` : ""}`);
+    if (where) lines.push(`  ${where}`);
+    if (p.quote) lines.push(`  "${p.quote}"`);
+    if (f.why) lines.push(`  ${f.why}`);
+    if (f.fix) lines.push(`  fix: ${f.fix}`);
+  }
   lines.push(`
 ${url}`);
-  return lines.filter((l) => l !== "").join("\n");
+  return lines.join("\n");
 }
 
 // src/main.ts
@@ -79,7 +87,7 @@ async function runAction(a) {
   };
   try {
     const { ref, base, mode } = eventRefs(env);
-    const { data: run } = await call("POST", "/v1/runs", { project, ref, base_ref: base, mode, docs_url: input(env, "docs-url") || void 0 });
+    const run = await call("POST", "/v1/runs", { project, ref, base_ref: base, mode, docs_url: input(env, "docs-url") || void 0 });
     const url = `${apiUrl}/runs/${run.id}`;
     setOutput(env, "run-id", run.id);
     setOutput(env, "report-url", url);
@@ -95,7 +103,7 @@ async function runAction(a) {
 ${text}
 \`\`\`
 `);
-    if (result.status !== "succeeded") {
+    if (result.status !== "completed") {
       log(`::error::Silmas run ${result.status}${result.error ? `: ${result.error}` : ""}`);
       return 3;
     }

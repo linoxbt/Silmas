@@ -4,8 +4,156 @@ Continuous integration testing for AI-powered API integrations. When API documen
 Silmas reruns realistic integration tasks with AI agents, executes and validates their requests, and fails the pull
 request when agents that used to succeed now fail, pointing to the exact passage to fix.
 
+```
+Documentation regression detected
+conclusion: failure
+tasks: 13 run, 7 reused from baseline
+
+[F-0001] GATING CONTRACT VIOLATION
+  docs/guides/refunds.md:7 > Refunds > Create a refund
+  "Refund a charge with `POST /v1/charges/{charge_id}/refund`:"
+  Agents called POST /v1/charges/{id}/refund. That endpoint does not exist; the operation is POST /v1/refunds.
+  fix: Document POST /v1/refunds and remove the retired path.
+```
+
 ## Specification
 
 - [Build specification v1.0](docs/spec/Silmas_Build_Spec_v1.0.pdf)
 - [Amendments for v1.1](docs/spec/amendments-v1.1.md): binding changes to v1.0. Where the two disagree, the
   amendments win.
+- [Golden suite evaluation](docs/golden-eval.md): the latest score against the seeded defects.
+
+## How a run works
+
+1. **ingest**: snapshot the docs (chunked, embedded) and the OpenAPI spec; diff against the base.
+2. **select**: pick the tasks the change can affect; reuse baseline results for the rest.
+3. **trials**: each task × profile × repeat runs an agent. All egress goes through the recorder, which swaps the
+   placeholder credential for the real one and records every exchange.
+   - *Plan* mode: the model returns a structured request plan that Silmas executes.
+   - *Code* mode: the model writes a Node.js program, run with the recorder as its only route out
+     (`HTTPS_PROXY`, `NODE_USE_ENV_PROXY=1`, a per-run CA for HTTPS interception).
+   - *Agent* mode: Code mode where the agent sees its program's output and revises it (up to 3 attempts).
+4. **verify**: validate every request against the spec and the task's expectations, then classify the trial
+   (ENV_ERROR → DISCOVERY → RUNTIME → AUTH → CONTRACT → SEMANTIC → PASS).
+5. **regress**: compare with the baseline per task (one-sided Fisher exact test plus a minimum drop, A3/A4).
+6. **attribute**: rank the doc passages the failing agents read, explain the failure, verify the quote.
+7. **report**: GitHub check run with annotations, run summary, signed webhooks.
+
+A run where most trials hit environment errors (missing keys, provider outage) is reported as neutral
+("Could not evaluate"), never as "No regressions", and is never reused as a baseline.
+
+## Layout
+
+| Path | What it is |
+|---|---|
+| `packages/core` | config and task schemas, verdicts, blob store, envelope encryption |
+| `packages/db` | Drizzle schema and migrations (Postgres + pgvector) |
+| `packages/ingest` | docs sources, chunking, embeddings, snapshots, docs and spec diffs, task suggestions |
+| `packages/agents` | Plan, Code and Agent mode agents (AI SDK) and deterministic reference agents |
+| `packages/exec` | plan executor, recorder client, mock target, Prism manager |
+| `packages/verify` | request validation, task assertions, trial classification |
+| `packages/analysis` | Fisher test, regression engine, impact selection, attribution, reports |
+| `packages/github` | GitHub App client, webhooks, check runs, tarball source |
+| `apps/recorder` | egress recorder (gateway and proxy modes, HTTPS interception) |
+| `apps/worker` | pipeline stages, Trigger.dev task, local runs, golden evaluation |
+| `apps/web` | Next.js dashboard, REST API (`/v1`), GitHub webhook endpoint |
+| `apps/cli` | `silmas` command line |
+| `apps/action` | GitHub Action |
+| `fixtures/golden-api` | a small payments API with 20 tasks and 6 seeded documentation defects |
+
+## Getting started
+
+Requires Node 22.21+ (for `NODE_USE_ENV_PROXY`), pnpm 10, Postgres 16 with pgvector, and `openssl`.
+
+```bash
+pnpm install
+```
+
+```bash
+cp .env.example .env
+```
+
+Set `DATABASE_URL` and `SILMAS_MASTER_KEY`, then create your organization and its first API token:
+
+```bash
+pnpm bootstrap --org "Acme"
+```
+
+### Try it without model keys
+
+The reference agents are deterministic stand-ins for real models. They run the whole pipeline offline:
+
+```bash
+pnpm silmas run --local fixtures/golden-api --offline
+```
+
+```bash
+pnpm golden:eval
+```
+
+### Run the app
+
+```bash
+pnpm --filter @silmas/web build
+```
+
+```bash
+pnpm --filter @silmas/web start
+```
+
+Sign in at `/login` with the token from `pnpm bootstrap`. Without `TRIGGER_SECRET_KEY`, runs execute inside the web
+process; with it, they are queued on Trigger.dev (`apps/worker/src/trigger`).
+
+### Add Silmas to an API repository
+
+```bash
+pnpm silmas init
+```
+
+```bash
+pnpm silmas tasks suggest --write
+```
+
+```bash
+pnpm silmas validate
+```
+
+Then either install the GitHub App (webhook URL: `/api/github/webhooks`) or add the Action:
+
+```yaml
+- uses: linoxbt/silmas/apps/action@main
+  with:
+    project: prj_...
+    token: ${{ secrets.SILMAS_TOKEN }}
+```
+
+### Sandbox targets
+
+By default trials hit a mock built from your OpenAPI spec. To use a real test environment instead, set
+`target.type: sandbox` with `sandbox.base_url` and `sandbox.credential` (a secret name), then store the credential:
+
+```bash
+curl -X PUT "$SILMAS_APP_URL/v1/secrets/SANDBOX_KEY" -H "authorization: Bearer $SILMAS_TOKEN" -H "content-type: application/json" -d '{"project":"my-api","value":"sk_test_..."}'
+```
+
+Secrets are sealed with envelope encryption and are write-only through the API. Agents only ever see a placeholder;
+the recorder swaps in the real key on the way out.
+
+## Development
+
+```bash
+pnpm typecheck
+```
+
+```bash
+pnpm test
+```
+
+Tests need Postgres (`DATABASE_URL`, database `silmas_test` for the API and pipeline suites).
+
+## Not built yet
+
+- Hosted sandboxes for Code mode (Vercel Sandbox / E2B): programs currently run as local child processes with a
+  scrubbed environment and the recorder as proxy, which is not a network-level isolation boundary.
+- S3-compatible blob storage (`BLOB_DIR` on disk only), GitHub OAuth sign-in for the dashboard (token sign-in only),
+  billing, Sentry/PostHog/Resend.

@@ -61,7 +61,7 @@ export async function runAction(a: ActionEnv): Promise<number> {
   };
   try {
     const { ref, base, mode } = eventRefs(env);
-    const { data: run } = await call("POST", "/v1/runs", { project, ref, base_ref: base, mode, docs_url: input(env, "docs-url") || undefined });
+    const run = await call("POST", "/v1/runs", { project, ref, base_ref: base, mode, docs_url: input(env, "docs-url") || undefined });
     const url = `${apiUrl}/runs/${run.id}`;
     setOutput(env, "run-id", run.id);
     setOutput(env, "report-url", url);

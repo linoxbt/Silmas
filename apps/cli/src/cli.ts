@@ -277,7 +277,7 @@ async function runRemote(args: string[], io: CliIo) {
   const ref = values.ref ?? currentRef(io.cwd);
   if (!ref) throw new UsageError("--ref is required outside a git checkout");
   const c = api(io);
-  const { data: run } = await c.call("POST", "/v1/runs", {
+  const run = await c.call("POST", "/v1/runs", {
     project,
     ref,
     base_ref: values.base,

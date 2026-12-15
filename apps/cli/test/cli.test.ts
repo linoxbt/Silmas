@@ -77,15 +77,16 @@ describe("phase 8: silmas CLI", () => {
     const fetchFn = (async (url: string, init: RequestInit) => {
       calls.push(`${init.method} ${new URL(url).pathname}`);
       const p = new URL(url).pathname;
-      if (init.method === "POST") return Response.json({ data: { id: "run_1", status: "queued" } }, { status: 202 });
-      if (p.endsWith("/findings")) return Response.json({ data: [{ id: "F-0001", title: "Refund endpoint retired", file: "docs/guides/refunds.md", quote: "POST /v1/charges/{id}/refund" }] });
+      if (init.method === "POST") return Response.json({ id: "run_1", status: "queued" }, { status: 202 });
+      if (p.endsWith("/findings")) return Response.json({ data: [{ id: "fnd_1", number: "F-0001", class: "CONTRACT_VIOLATION", gating: true, operation: "refundCharge", passage: { filePath: "docs/guides/refunds.md", headingPath: ["Refunds"], quote: "POST /v1/charges/{id}/refund" } }] });
       polls++;
-      return Response.json({ data: polls < 3 ? { id: "run_1", status: "running", stage: "trials" } : { id: "run_1", status: "completed", conclusion: "failure", title: "1 regression", counts: { failed: 3 } } });
+      return Response.json(polls < 3 ? { id: "run_1", status: "running", stage: "trials" } : { id: "run_1", status: "completed", conclusion: "failure", title: "1 regression", counts: { failed: 3 } });
     }) as unknown as typeof fetch;
     const t = io("/", { env: { SILMAS_TOKEN: "slm_x", SILMAS_API_URL: "https://silmas.test" }, fetchFn });
     expect(await main(["run", "--project", "prj_1", "--ref", "abc"], t.io)).toBe(1);
     expect(calls[0]).toBe("POST /v1/runs");
-    expect(t.out.join("\n")).toMatch(/F-0001/);
+    expect(t.out.join("\n")).toMatch(/F-0001\] GATING CONTRACT VIOLATION in refundCharge/);
+    expect(t.out.join("\n")).toMatch(/docs\/guides\/refunds.md > Refunds/);
     const never = io("/", { env: { SILMAS_TOKEN: "slm_x", SILMAS_API_URL: "https://silmas.test" }, fetchFn });
     polls = 10;
     expect(await main(["run", "--project", "prj_1", "--ref", "abc", "--fail-on", "never"], never.io)).toBe(0);

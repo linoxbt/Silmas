@@ -9,3 +9,4 @@ dist/
 .silmas-data/
 coverage/
 !apps/action/dist/
+*.tsbuildinfo

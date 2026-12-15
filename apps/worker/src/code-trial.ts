@@ -46,7 +46,7 @@ export async function runProgram(code: string, o: { proxyUrl: string; caPath?: s
       ...o.env,
     };
     return await new Promise<ProgramRun>((resolve) => {
-      const child = spawn(process.execPath, ["main.mjs"], { cwd: dir, env, stdio: ["ignore", "pipe", "pipe"] });
+      const child = spawn(process.execPath, ["main.mjs"], { cwd: dir, env: env as NodeJS.ProcessEnv, stdio: ["ignore", "pipe", "pipe"] });
       let stdout = "";
       let stderr = "";
       const cap = (s: string, d: Buffer) => (s.length > 64_000 ? s : s + d.toString("utf8"));

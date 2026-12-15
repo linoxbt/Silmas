@@ -9,3 +9,4 @@ export * from "./notify";
 export * from "./runtime";
 export * from "./github";
 export * from "./local-run";
+export * from "./golden-eval";

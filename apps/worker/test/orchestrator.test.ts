@@ -74,4 +74,26 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     // identical docs: only always_run tasks are selected
     expect((s.summary as any).tasksRun).toBeLessThan(20);
   }, 240_000);
+
+  it("a run whose trials mostly hit environment errors is neutral and never becomes a baseline", async () => {
+    const { orgId, project } = await seedProject(db);
+    const blobs = new MemoryBlobStore();
+    const broken = { plan: async () => { throw new Error("Anthropic API key is missing"); } };
+    const handlers = createStageHandlers({ source: directorySource(GOLDEN_ROOT), agentFor: () => broken });
+    const deps = { db, blobs };
+    const run = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "baseline", repeats: 1 });
+    await executeRun(run.id, deps, handlers);
+    const final = (await db.query.runs.findFirst({ where: eq(runs.id, run.id) }))!;
+    expect(final.conclusion).toBe("neutral");
+    expect((final.summary as any).check.title).toMatch(/Could not evaluate/);
+    expect((final.summary as any).check.summary).toMatch(/API key is missing/);
+
+    // a PR afterwards does not reuse that baseline: it builds a fresh one
+    const ok = createStageHandlers({ source: directorySource(GOLDEN_ROOT, GOLDEN_ROOT), modelOverride: offline });
+    const pr = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const done = await executeRun(pr.id, deps, ok);
+    expect(done.baselineRunId).not.toBe(run.id);
+    expect((await db.query.runs.findFirst({ where: eq(runs.id, pr.id) }))!.conclusion).toBe("success");
+  }, 120_000);
 });
+

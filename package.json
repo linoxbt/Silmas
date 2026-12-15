@@ -12,7 +12,9 @@
     "test": "vitest run",
     "db:generate": "pnpm --filter @silmas/db generate",
     "db:migrate": "pnpm --filter @silmas/db migrate",
-    "golden": "tsx apps/worker/src/scripts/golden.ts"
+    "golden:eval": "pnpm --filter @silmas/worker golden:eval",
+    "bootstrap": "pnpm --filter @silmas/web bootstrap",
+    "silmas": "tsx apps/cli/src/bin.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

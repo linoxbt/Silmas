@@ -82,6 +82,8 @@ export interface RunServices {
   agentFor?: (model: string) => PlanAgent | undefined;
   /** run with these models instead of the configured ones, keyed by profile id (offline dry runs) */
   modelOverride?: Record<string, string>;
+  /** replace every profile's model with the deterministic reference agents (no model keys needed) */
+  offlineAgents?: boolean;
   /** max concurrent trials per provider (spec 11.1 queues) */
   concurrencyPerProvider?: number;
   /** called when the report is ready (GitHub check run, emails, webhooks) */
@@ -135,7 +137,9 @@ async function loadRun(ctx: Ctx): Promise<LoadedRun> {
 }
 
 export const effectiveProfiles = (config: SilmasConfig, s: RunServices) =>
-  config.profiles.map((p) => (s.modelOverride?.[p.id] ? { ...p, model: s.modelOverride[p.id]! } : p));
+  config.profiles.map((p, i) =>
+    s.modelOverride?.[p.id] ? { ...p, model: s.modelOverride[p.id]! } : s.offlineAgents ? { ...p, model: i % 2 ? "reference/beta" : "reference/alpha" } : p,
+  );
 
 /** Baselines compare like with like (spec 6.7): same suite, profiles and model versions, and target. */
 export const configKey = (config: SilmasConfig, profiles: ProfileConfig[], suite: string) =>
@@ -143,7 +147,7 @@ export const configKey = (config: SilmasConfig, profiles: ProfileConfig[], suite
 
 async function findBaseline(ctx: Ctx, key: string) {
   return ctx.db.query.runs.findFirst({
-    where: and(eq(runs.projectId, ctx.run.projectId), eq(runs.kind, "baseline"), eq(runs.status, "completed"), sql`${runs.summary}->>'configKey' = ${key}`),
+    where: and(eq(runs.projectId, ctx.run.projectId), eq(runs.kind, "baseline"), eq(runs.status, "completed"), eq(runs.conclusion, "success"), sql`${runs.summary}->>'configKey' = ${key}`),
     orderBy: desc(runs.createdAt),
   });
 }
@@ -509,7 +513,23 @@ async function report(ctx: Ctx) {
     reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/r/${run.id}` : undefined,
     gatingDisabledReason: run.trigger === "pull_request" && providers.size < 2 ? "the GitHub App needs at least two profiles on different providers before it can fail a pull request (A6)." : undefined,
   });
-  const conclusion = run.kind === "baseline" ? "success" : check.conclusion;
+  // Runs that could not observe the agents (missing keys, provider outages, broken sandbox) must never read
+  // as "no regressions": above half ENV_ERROR the run is neutral, and such a baseline is never reused.
+  const env = await ctx.db
+    .select({ verdict: trialsT.verdict, cause: trialsT.envErrorCause, detail: trialsT.primaryCause })
+    .from(trialsT)
+    .where(eq(trialsT.runId, run.id));
+  const envErrors = env.filter((t) => t.verdict === "ENV_ERROR");
+  const envShare = env.length ? envErrors.length / env.length : 0;
+  const inconclusive = env.length > 0 && envShare > 0.5;
+  if (inconclusive) {
+    const top = [...envErrors.reduce((m, t) => m.set(t.detail ?? t.cause ?? "unknown", (m.get(t.detail ?? t.cause ?? "unknown") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]!;
+    check.conclusion = "neutral";
+    check.title = `Could not evaluate: ${envErrors.length}/${env.length} trials hit environment errors`;
+    check.summary = `Silmas could not observe the agents for this change, so it reports nothing about the docs.\n\nMost common cause (${top[1]} trials): ${top[0]}`;
+    check.annotations = [];
+  }
+  const conclusion = inconclusive ? "neutral" : run.kind === "baseline" ? "success" : check.conclusion;
   const summary = {
     ...(run.summary ?? {}),
     counts: cmp.summary,
@@ -520,6 +540,8 @@ async function report(ctx: Ctx) {
     findings: clusters.length,
     check: { title: check.title, summary: check.summary, text: check.text, annotations: check.annotations.length },
     gating: config.gating,
+    envErrorShare: Math.round(envShare * 1000) / 1000,
+    inconclusive,
   };
   const [updated] = await ctx.db.update(runs).set({ conclusion, summary }).where(eq(runs.id, run.id)).returning();
   await ctx.services.onReport?.(updated!, { check: { ...check, conclusion }, comparison: cmp, findings: clusters.length });
