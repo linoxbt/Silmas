@@ -1,29 +1,33 @@
 import type { ReactNode } from "react";
 import Link from "next/link";
 import { logout } from "@/server/actions";
+import { Logo } from "@/logo";
+
+export { Logo };
 
 export function Shell({ children }: { children: ReactNode }) {
   return (
-    <>
-      <header className="top">
-        <Link href="/" className="brand">
-          Silmas
-        </Link>
-        <nav>
-          <Link href="/">Projects</Link>
+    <div className="app">
+      <header className="dock dock-app">
+        <nav aria-label="Main">
+          <Link href="/" className="dock-brand" aria-label="Silmas home">
+            <Logo />
+            <span>Silmas</span>
+          </Link>
+          <Link href="/projects">Projects</Link>
+          <form action={logout}>
+            <button type="submit">Sign out</button>
+          </form>
         </nav>
-        <form action={logout}>
-          <button type="submit">Sign out</button>
-        </form>
       </header>
       <main>{children}</main>
-    </>
+    </div>
   );
 }
 
 export function Badge({ value }: { value: string | null | undefined }) {
   const v = value ?? "pending";
-  return <span className={`badge s-${v}`}>{v.replace(/_/g, " ")}</span>;
+  return <span className={`badge s-${v}`}>{v.replace(/_/g, " ").toLowerCase()}</span>;
 }
 
 export function Rate({ pass, n }: { pass: number; n: number }) {

@@ -56,7 +56,7 @@ A run where most trials hit environment errors (missing keys, provider outage) i
 | `packages/github` | GitHub App client, webhooks, check runs, tarball source |
 | `apps/recorder` | egress recorder (gateway and proxy modes, HTTPS interception) |
 | `apps/worker` | pipeline stages, Trigger.dev task, local runs, golden evaluation |
-| `apps/web` | Next.js dashboard, REST API (`/v1`), GitHub webhook endpoint |
+| `apps/web` | Next.js landing page (`/`), dashboard (`/projects`), REST API (`/v1`), GitHub webhook endpoint |
 | `apps/cli` | `silmas` command line |
 | `apps/action` | GitHub Action |
 | `fixtures/golden-api` | a small payments API with 20 tasks and 6 seeded documentation defects |
