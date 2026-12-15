@@ -82,7 +82,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
             <div key={f.id} className="panel finding" id={`F-${String(f.number).padStart(4, "0")}`}>
               <div>
                 <b className="mono">F-{String(f.number).padStart(4, "0")}</b> <Badge value={f.gating ? "gating" : f.scope === "docs" ? "watch" : f.scope} />{" "}
-                <span className="mono">{f.class.replace(/_/g, " ")}</span> {f.operationId && <span className="mono">· {f.operationId}</span>}
+                <span className="mono">{f.class.replace(/_/g, " ").toLowerCase()}</span> {f.operationId && <span className="mono">· {f.operationId}</span>}
               </div>
               {chunk && (
                 <div className="where">
