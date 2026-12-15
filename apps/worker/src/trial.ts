@@ -12,6 +12,8 @@ export interface TrialTarget {
   credentialEnv: string;
   /** real test credential, swapped in at egress (never shown to the agent) */
   credentialValue: string;
+  /** CA the recorder uses to terminate Code-mode HTTPS tunnels */
+  caPath?: string;
 }
 
 export interface TrialInput {

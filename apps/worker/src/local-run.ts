@@ -16,7 +16,8 @@ import {
 import { isReferenceModel } from "@silmas/agents";
 import { evidenceFromTrial } from "./attribute";
 import { startLocalExecution } from "./local";
-import { runPlanTrial, type TrialResult } from "./trial";
+import { type TrialResult } from "./trial";
+import { runTrial } from "./code-trial";
 
 export interface LocalRunOptions {
   root: string;
@@ -79,7 +80,7 @@ export async function runLocal(o: LocalRunOptions): Promise<LocalRunResult> {
           for (let repeat = 0; repeat < repeats; repeat++) {
             let r: TrialResult;
             let attempt = 0;
-            do r = await runPlanTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder });
+            do r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder });
             while (r.classification.verdict === "ENV_ERROR" && ++attempt < 3);
             results.push({ r, model: profile.model });
             o.onProgress?.({ phase, done: results.length, total, last: r });

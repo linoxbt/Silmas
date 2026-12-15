@@ -80,7 +80,7 @@ describe("phase 8: silmas CLI", () => {
       if (init.method === "POST") return Response.json({ data: { id: "run_1", status: "queued" } }, { status: 202 });
       if (p.endsWith("/findings")) return Response.json({ data: [{ id: "F-0001", title: "Refund endpoint retired", file: "docs/guides/refunds.md", quote: "POST /v1/charges/{id}/refund" }] });
       polls++;
-      return Response.json({ data: polls < 3 ? { id: "run_1", status: "running", stage: "trials" } : { id: "run_1", status: "succeeded", conclusion: "failure", title: "1 regression", counts: { failed: 3 } } });
+      return Response.json({ data: polls < 3 ? { id: "run_1", status: "running", stage: "trials" } : { id: "run_1", status: "completed", conclusion: "failure", title: "1 regression", counts: { failed: 3 } } });
     }) as unknown as typeof fetch;
     const t = io("/", { env: { SILMAS_TOKEN: "slm_x", SILMAS_API_URL: "https://silmas.test" }, fetchFn });
     expect(await main(["run", "--project", "prj_1", "--ref", "abc"], t.io)).toBe(1);

@@ -9,14 +9,21 @@
     "start": "next start"
   },
   "dependencies": {
+    "@silmas/analysis": "workspace:*",
     "@silmas/core": "workspace:*",
     "@silmas/db": "workspace:*",
+    "@silmas/github": "workspace:*",
     "@silmas/ingest": "workspace:*",
+    "next": "^16.5.2",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
     "@silmas/golden-api": "workspace:*",
-    "@silmas/worker": "workspace:*"
+    "@silmas/worker": "workspace:*",
+    "@types/react": "^19.3.4",
+    "@types/react-dom": "^19.3.0"
   }
 }

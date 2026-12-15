@@ -56,6 +56,17 @@ describe("phase 7: REST API v1", () => {
 
     expect((await (await call("GET", `/v1/runs/${run.id}/findings`)).json()).data).toEqual([]);
 
+    // secrets are write-only and sealed with the KMS
+    expect((await call("PUT", "/v1/secrets/SANDBOX_KEY", { project: "golden", value: "sk_live_sandbox_123" })).status).toBe(200);
+    expect((await call("PUT", "/v1/secrets/bad-name", { project: "golden", value: "x" })).status).toBe(422);
+    const listed = await (await call("GET", "/v1/secrets?project=golden")).json();
+    expect(listed.data.map((s: any) => s.name)).toEqual(["SANDBOX_KEY"]);
+    expect(JSON.stringify(listed)).not.toContain("sk_live");
+    const stored = await db.query.secrets.findFirst({ where: eq((await import("@silmas/db")).secrets.name, "SANDBOX_KEY") });
+    expect(stored!.ciphertext).not.toContain("sk_live");
+    expect(await openSecret(kms, stored!)).toBe("sk_live_sandbox_123");
+    expect((await call("DELETE", "/v1/secrets/SANDBOX_KEY?project=golden")).status).toBe(204);
+
     // tasks: suggest for uncovered operations, then validate against the operation index
     const sug = await (await call("POST", "/v1/tasks/suggest", { project: "golden" })).json();
     expect(Array.isArray(sug.data)).toBe(true);

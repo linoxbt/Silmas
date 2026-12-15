@@ -1,6 +1,8 @@
 import {
   loadProjectDir,
   newId,
+  openSecret,
+  type Kms,
   providerOf,
   sha256,
   stableStringify,
@@ -25,6 +27,7 @@ import {
   taskResults,
   tasks as tasksT,
   trials as trialsT,
+  secrets as secretsT,
   usageEvents,
   violations as violationsT,
   findings as findingsT,
@@ -57,7 +60,8 @@ import {
 import type { PlanAgent } from "@silmas/agents";
 import { evidenceFromTrial } from "../attribute";
 import { startLocalExecution, type LocalExecution } from "../local";
-import { runPlanTrial, type TrialResult } from "../trial";
+import { type TrialResult } from "../trial";
+import { runTrial } from "../code-trial";
 import { executeRun } from "./execute";
 import { handlersFrom, type PipelineDeps, type RunRow, type StageContext, type StageHandlers } from "./context";
 
@@ -72,6 +76,8 @@ export interface RunServices {
   explainer?: Explainer;
   /** start the execution plane for a snapshot (default: in-process recorder plus mock target) */
   execution?: (snapshot: BuiltSnapshot, config: SilmasConfig) => Promise<LocalExecution>;
+  /** opens sealed project secrets (sandbox target credentials) */
+  kms?: Kms;
   /** override the agent per model (tests, offline runs) */
   agentFor?: (model: string) => PlanAgent | undefined;
   /** run with these models instead of the configured ones, keyed by profile id (offline dry runs) */
@@ -253,6 +259,18 @@ async function select(ctx: Ctx) {
   return { ...sel, changedChunkIds: [...docs.added, ...docs.modified], changedOperationIds: spec.changedOperationIds, specDiffEngine: spec.engine };
 }
 
+/** Mock target by default; a customer sandbox when configured, with its credential opened from sealed secrets. */
+async function defaultExecution(ctx: Ctx, projectId: string, snapshot: BuiltSnapshot, config: SilmasConfig) {
+  const base = { credentialEnv: config.target.credential_env, blobs: ctx.blobs };
+  if (config.target.type !== "sandbox") return startLocalExecution(snapshot, base);
+  const sb = config.target.sandbox;
+  if (!sb) throw new Error("target.type is sandbox but target.sandbox is missing");
+  if (!ctx.services.kms) throw new Error("sandbox targets need secret storage (SILMAS_MASTER_KEY)");
+  const row = await ctx.db.query.secrets.findFirst({ where: and(eq(secretsT.projectId, projectId), eq(secretsT.name, sb.credential)) });
+  if (!row) throw new Error(`secret ${sb.credential} is not set for this project (PUT /v1/secrets/${sb.credential})`);
+  return startLocalExecution(snapshot, { ...base, sandbox: { baseUrl: sb.base_url, credential: await openSecret(ctx.services.kms, row) } });
+}
+
 /** 3. trials: fan out task x profile x repeat with per-provider concurrency; ENV_ERROR retried twice. */
 async function trials(ctx: Ctx) {
   const { project, config, profiles, snapshot } = await loadRun(ctx);
@@ -260,7 +278,7 @@ async function trials(ctx: Ctx) {
   const selected = new Set(sel.selected.map((s) => s.taskId));
   const already = await ctx.db.select({ taskId: trialsT.taskId, profileId: trialsT.profileId, repeat: trialsT.repeat }).from(trialsT).where(eq(trialsT.runId, ctx.run.id));
   const done = new Set(already.map((t) => `${t.taskId}|${t.profileId}|${t.repeat}`));
-  const exec = await (ctx.services.execution ?? ((s, c) => startLocalExecution(s, { credentialEnv: c.target.credential_env, blobs: ctx.blobs })))(snapshot, config);
+  const exec = await (ctx.services.execution ?? ((s, c) => defaultExecution(ctx, ctx.run.projectId, s, c)))(snapshot, config);
   const limits = new Map<string, ReturnType<typeof limiter>>();
   const lim = (model: string) => {
     const p = providerOf(model);
@@ -282,7 +300,7 @@ async function trials(ctx: Ctx) {
             lim(profile.model)(async () => {
               let r: TrialResult | undefined;
               for (let attempt = 0; attempt < 3; attempt++) {
-                r = await runPlanTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: ctx.services.agentFor?.(profile.model) });
+                r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: ctx.services.agentFor?.(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
               await persistTrial(ctx, r!, task, profile);

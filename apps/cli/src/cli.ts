@@ -144,13 +144,12 @@ async function validate(args: string[], io: CliIo) {
     ids.add(t.id);
     for (const s of t.expect.steps) if (!ops.has(s.operation)) problems.push(`${t.id}: unknown operation ${s.operation}`);
   }
-  for (const p of project.config.profiles) if (p.mode !== "plan") problems.push(`${p.id}: mode ${p.mode} needs the hosted runner (local runs use plan mode)`);
   const providers = new Set(project.config.profiles.map((p) => p.model.split("/")[0]));
   const warn = providers.size < 2 ? ["only one provider configured: findings are labelled single-model and the GitHub App will not gate (A6)"] : [];
   io.out(`${project.config.project}: ${project.tasks.length} tasks, ${snapshot.index.operations.length} operations, ${snapshot.chunks.length} doc chunks, ${project.config.profiles.length} profiles`);
   for (const w of warn) io.out(`warning: ${w}`);
-  const hard = problems.filter((p) => !p.includes("needs the hosted runner"));
-  for (const p of problems) io.out(`${hard.includes(p) ? "error" : "warning"}: ${p}`);
+  const hard = problems;
+  for (const p of problems) io.out(`error: ${p}`);
   if (!hard.length) io.out("ok");
   return hard.length ? 2 : 0;
 }
@@ -295,7 +294,7 @@ async function runRemote(args: string[], io: CliIo) {
   const findings = (await c.call("GET", `/v1/runs/${run.id}/findings`)).data ?? [];
   if (values.json) io.out(JSON.stringify({ run: result, findings }, null, 2));
   else io.out(formatRun(result, findings, `${c.url}/runs/${run.id}`));
-  if (result.status !== "succeeded") return 3;
+  if (result.status !== "completed") return 3;
   return exitFor(values["fail-on"] ?? "regression", result.conclusion, (result.counts?.failed ?? 0) > 0);
 }
 

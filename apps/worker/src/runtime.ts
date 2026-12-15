@@ -48,6 +48,7 @@ export async function productionHandlers(d: PipelineDeps): Promise<StageHandlers
   const kms = kmsFromEnv();
   return createStageHandlers({
     ...servicesFromEnv(),
+    kms,
     source,
     onReport: async (run, report) => {
       await runtimeHooks.onReport?.(run, report);

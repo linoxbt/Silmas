@@ -1,6 +1,7 @@
 export * from "./pipeline/context";
 export * from "./pipeline/execute";
 export * from "./trial";
+export * from "./code-trial";
 export * from "./local";
 export * from "./attribute";
 export * from "./pipeline/stages";

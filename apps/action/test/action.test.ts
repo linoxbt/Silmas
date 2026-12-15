@@ -27,7 +27,7 @@ describe("phase 8: GitHub Action", () => {
         return Response.json({ data: { id: "run_9" } }, { status: 202 });
       }
       if (url.endsWith("/findings")) return Response.json({ data: [] });
-      return Response.json({ data: { id: "run_9", status: "succeeded", conclusion: "failure", title: "Silmas: 2 regressions" } });
+      return Response.json({ data: { id: "run_9", status: "completed", conclusion: "failure", title: "Silmas: 2 regressions" } });
     }) as unknown as typeof fetch;
     const log: string[] = [];
     expect(await runAction({ env, fetchFn, sleep: async () => {}, log: (s) => log.push(s) })).toBe(1);

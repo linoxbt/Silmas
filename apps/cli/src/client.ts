@@ -13,7 +13,7 @@ export async function waitForRun(c: { call: (m: string, p: string) => Promise<an
   for (let delay = 2000; ; delay = Math.min(delay * 1.5, 15_000)) {
     const { data } = await c.call("GET", `/v1/runs/${id}`);
     if (data.stage && data.stage !== stage) io.err(`  ${(stage = data.stage)}…`);
-    if (["succeeded", "failed", "cancelled"].includes(data.status)) return data;
+    if (["completed", "failed", "cancelled"].includes(data.status)) return data;
     if (Date.now() > deadline) throw new Error(`run ${id} still ${data.status} after ${timeoutMinutes} minutes`);
     await sleep(delay);
   }

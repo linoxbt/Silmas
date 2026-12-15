@@ -26,6 +26,7 @@ import {
   tasks as tasksT,
   trials,
   webhookEndpoints,
+  secrets,
   type Db,
 } from "@silmas/db";
 import { openSnapshot, suggestTask } from "@silmas/ingest";
@@ -145,6 +146,8 @@ const CreateWebhook = z.object({
   events: z.array(z.enum(["run.completed", "run.failed"])).default(["run.completed"]),
   secret: z.string().min(16).optional(),
 });
+const PutSecret = z.object({ project: z.string(), value: z.string().min(1).max(8192) });
+const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
 const Suggest = z.object({ project: z.string(), limit: z.number().int().min(1).max(50).default(10) });
 
 /* --------------------------------------------- routes --------------------------------------------- */
@@ -353,6 +356,41 @@ export function createApi(deps: ApiDeps) {
           .returning();
         // the secret is returned once, only when Silmas generated it
         return json(201, { id: row!.id, url: row!.url, events: row!.events, ...(b.secret ? {} : { secret }) });
+      },
+    ],
+    [
+      "PUT",
+      /^\/v1\/secrets\/([^/]+)$/,
+      async (req, p, [name]) => {
+        if (!SECRET_NAME.test(name!)) throw new HttpError(422, "invalid_name", "secret names are letters, digits and underscores");
+        const b = await body(req, PutSecret);
+        const project = await projectFor(deps, p, b.project);
+        if (!deps.kms) throw new HttpError(503, "kms_unavailable", "secret storage is not configured");
+        const sealed = await sealSecret(deps.kms, b.value);
+        await db
+          .insert(secrets)
+          .values({ id: newId("sec"), orgId: project.orgId, projectId: project.id, name: name!, ...sealed })
+          .onConflictDoUpdate({ target: [secrets.projectId, secrets.name], set: { ciphertext: sealed.ciphertext, dekWrapped: sealed.dekWrapped, kmsKeyId: sealed.kmsKeyId, createdAt: new Date() } });
+        // values are write-only: never returned
+        return json(200, { name, project: project.id });
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/secrets$/,
+      async (_req, p, _m, url) => {
+        const project = await projectFor(deps, p, url.searchParams.get("project") ?? "");
+        const rows = await db.select({ name: secrets.name, createdAt: secrets.createdAt }).from(secrets).where(eq(secrets.projectId, project.id));
+        return json(200, { data: rows.map((r) => ({ name: r.name, updated_at: r.createdAt })) });
+      },
+    ],
+    [
+      "DELETE",
+      /^\/v1\/secrets\/([^/]+)$/,
+      async (_req, p, [name], url) => {
+        const project = await projectFor(deps, p, url.searchParams.get("project") ?? "");
+        await db.delete(secrets).where(and(eq(secrets.projectId, project.id), eq(secrets.name, name!)));
+        return new Response(null, { status: 204 });
       },
     ],
   ];

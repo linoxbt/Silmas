@@ -72,7 +72,7 @@ export async function runAction(a: ActionEnv): Promise<number> {
     const text = formatRun(result, findings, url);
     log(text);
     if (env.GITHUB_STEP_SUMMARY) appendFileSync(env.GITHUB_STEP_SUMMARY, `## Silmas / agent integrations\n\n\`\`\`\n${text}\n\`\`\`\n`);
-    if (result.status !== "succeeded") {
+    if (result.status !== "completed") {
       log(`::error::Silmas run ${result.status}${result.error ? `: ${result.error}` : ""}`);
       return 3;
     }
