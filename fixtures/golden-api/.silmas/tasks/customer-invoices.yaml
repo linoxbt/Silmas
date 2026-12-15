@@ -1,0 +1,11 @@
+id: customer-invoices
+title: List one customer's invoices
+prompt: |
+  Using the Acme Payments API, list the invoices of customer cus_8f2k1 only. API key is in ACME_API_KEY.
+tags: [invoices]
+expect:
+  steps:
+    - operation: listInvoices
+      query:
+        customer: { equals: "cus_8f2k1" }
+  max_requests: 3

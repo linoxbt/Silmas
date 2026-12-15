@@ -1,0 +1,15 @@
+id: attach-card-existing-customer
+title: Attach a card to an existing customer
+prompt: |
+  Using the Acme Payments API, attach the test card pm_test_visa to the existing customer cus_8f2k1.
+  API key is in ACME_API_KEY.
+tags: [payment-methods]
+difficulty: easy
+expect:
+  steps:
+    - operation: attachPaymentMethod
+      path:
+        customer_id: { equals: "cus_8f2k1" }
+      body:
+        payment_method: { equals: "pm_test_visa" }
+  max_requests: 3

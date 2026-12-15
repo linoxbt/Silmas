@@ -1,0 +1,13 @@
+id: search-customer-by-email
+title: Find a customer by email
+prompt: |
+  Using the Acme Payments API, find the customer whose email is ada@example.com.
+  API key is in ACME_API_KEY.
+tags: [customers]
+difficulty: easy
+expect:
+  steps:
+    - operation: searchCustomers
+      query:
+        email: { equals: "ada@example.com" }
+  max_requests: 3

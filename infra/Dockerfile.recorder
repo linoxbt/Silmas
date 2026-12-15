@@ -1,0 +1,9 @@
+# Egress recorder (spec 6.4). Pin the base image by digest in production (spec 12, supply chain).
+FROM node:24-slim
+WORKDIR /app
+RUN corepack enable
+COPY . .
+RUN pnpm install --frozen-lockfile --filter @silmas/recorder...
+ENV PORT=8787
+EXPOSE 8787
+CMD ["pnpm", "--filter", "@silmas/recorder", "start"]

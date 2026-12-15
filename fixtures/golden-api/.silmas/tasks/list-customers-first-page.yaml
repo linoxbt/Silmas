@@ -1,0 +1,13 @@
+id: list-customers-first-page
+title: List the first 25 customers
+prompt: |
+  Using the Acme Payments API, list the first 25 customers in a single request.
+  API key is in ACME_API_KEY.
+tags: [customers, pagination]
+difficulty: easy
+expect:
+  steps:
+    - operation: listCustomers
+      query:
+        limit: { equals: "25" }
+  max_requests: 2

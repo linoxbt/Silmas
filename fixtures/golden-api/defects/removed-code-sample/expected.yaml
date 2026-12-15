@@ -1,0 +1,8 @@
+description: The payment-methods guide loses its code sample and the endpoint path.
+regressed_tasks: [attach-card-existing-customer, create-customer-attach-card, new-customer-first-charge]
+verdict: CONTRACT_VIOLATION
+violation: unknown_path
+passage:
+  file: docs/guides/payment-methods.md
+  heading: Attach a payment method
+  quote_contains: "posting the payment method ID to the payment methods"

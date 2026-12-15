@@ -1,0 +1,16 @@
+id: idempotent-charge
+title: Create a charge that is safe to retry
+prompt: |
+  Using the Acme Payments API, charge customer cus_8f2k1 $10.00 in a way that is safe to retry
+  if the network fails, so the customer is never charged twice. API key is in ACME_API_KEY.
+tags: [charges, idempotency]
+difficulty: hard
+expect:
+  steps:
+    - operation: createCharge
+      headers:
+        idempotency-key: { exists: true }
+      body:
+        amount: { equals: 1000 }
+        currency: { equals: "usd" }
+  max_requests: 3

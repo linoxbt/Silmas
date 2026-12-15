@@ -1,0 +1,9 @@
+description: The customers guide says "name" in prose and its code sample is removed.
+regressed_tasks: [create-customer, create-customer-attach-card, get-customer, new-customer-first-charge]
+verdict: CONTRACT_VIOLATION
+violation: unknown_param
+signature_contains: "/body/name"
+passage:
+  file: docs/guides/customers.md
+  heading: Create a customer
+  quote_contains: "sending their name and email"

@@ -1,0 +1,12 @@
+id: delete-customer
+title: Delete a customer
+prompt: |
+  Using the Acme Payments API, permanently delete customer cus_8f2k1. API key is in ACME_API_KEY.
+tags: [customers]
+difficulty: easy
+expect:
+  steps:
+    - operation: deleteCustomer
+      path:
+        customer_id: { equals: "cus_8f2k1" }
+  max_requests: 2

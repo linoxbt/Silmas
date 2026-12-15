@@ -1,0 +1,328 @@
+openapi: 3.1.0
+info:
+  title: Acme Payments API
+  version: 2026-12-01
+  description: Customers, payment methods, charges, refunds and invoices.
+servers:
+  - url: https://api.acme.example
+security:
+  - bearerAuth: []
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+  parameters:
+    CustomerId:
+      name: customer_id
+      in: path
+      required: true
+      schema: { type: string, pattern: "^cus_" }
+    Limit:
+      name: limit
+      in: query
+      required: false
+      schema: { type: integer, minimum: 1, maximum: 100, default: 10 }
+    Cursor:
+      name: cursor
+      in: query
+      required: false
+      description: Opaque cursor from the previous page's next_cursor.
+      schema: { type: string }
+  schemas:
+    Customer:
+      type: object
+      required: [id, customer_name, email, created]
+      properties:
+        id: { type: string, examples: [cus_8f2k1] }
+        customer_name: { type: string }
+        email: { type: string, format: email }
+        created: { type: integer }
+      example: { id: cus_8f2k1, customer_name: Ada Lovelace, email: ada@example.com, created: 1765800000 }
+    PaymentMethod:
+      type: object
+      required: [id, customer, type]
+      properties:
+        id: { type: string }
+        customer: { type: string }
+        type: { type: string, enum: [card] }
+        last4: { type: string }
+      example: { id: pm_test_visa, customer: cus_8f2k1, type: card, last4: "4242" }
+    Charge:
+      type: object
+      required: [id, amount, currency, customer, status]
+      properties:
+        id: { type: string }
+        amount: { type: integer }
+        currency: { type: string, enum: [usd, eur, gbp] }
+        customer: { type: string }
+        payment_method: { type: string }
+        status: { type: string, enum: [succeeded, pending, failed] }
+        description: { type: string }
+      example: { id: ch_3kd9a, amount: 2500, currency: usd, customer: cus_8f2k1, payment_method: pm_test_visa, status: succeeded }
+    Refund:
+      type: object
+      required: [id, charge, amount, status]
+      properties:
+        id: { type: string }
+        charge: { type: string }
+        amount: { type: integer }
+        status: { type: string, enum: [succeeded, pending] }
+      example: { id: re_77ab, charge: ch_3kd9a, amount: 2500, status: succeeded }
+    Invoice:
+      type: object
+      required: [id, customer, amount_due, status]
+      properties:
+        id: { type: string }
+        customer: { type: string }
+        amount_due: { type: integer }
+        status: { type: string, enum: [draft, open, paid, void] }
+    InvoicePage:
+      type: object
+      required: [data, has_more, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/Invoice" } }
+        has_more: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+      example:
+        data: [{ id: in_001, customer: cus_8f2k1, amount_due: 1200, status: open }]
+        has_more: true
+        next_cursor: cur_page2
+    CustomerPage:
+      type: object
+      required: [data, has_more, next_cursor]
+      properties:
+        data: { type: array, items: { $ref: "#/components/schemas/Customer" } }
+        has_more: { type: boolean }
+        next_cursor: { type: [string, "null"] }
+      example:
+        data: [{ id: cus_8f2k1, customer_name: Ada Lovelace, email: ada@example.com, created: 1765800000 }]
+        has_more: false
+        next_cursor: null
+    WebhookEndpoint:
+      type: object
+      required: [id, url, events, secret]
+      properties:
+        id: { type: string }
+        url: { type: string, format: uri }
+        events: { type: array, items: { type: string } }
+        secret: { type: string }
+      example: { id: we_19x, url: https://example.com/hooks, events: [charge.succeeded], secret: whsec_test }
+    Error:
+      type: object
+      required: [error]
+      properties:
+        error:
+          type: object
+          required: [type, message]
+          properties:
+            type: { type: string }
+            message: { type: string }
+  responses:
+    Error:
+      description: Error
+      content:
+        application/json:
+          schema: { $ref: "#/components/schemas/Error" }
+paths:
+  /v1/customers:
+    post:
+      operationId: createCustomer
+      summary: Create a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [customer_name, email]
+              properties:
+                customer_name: { type: string, minLength: 1 }
+                email: { type: string, format: email }
+                metadata: { type: object, additionalProperties: { type: string } }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } }
+        "400": { $ref: "#/components/responses/Error" }
+        "401": { $ref: "#/components/responses/Error" }
+    get:
+      operationId: listCustomers
+      summary: List customers
+      parameters:
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of customers
+          content: { application/json: { schema: { $ref: "#/components/schemas/CustomerPage" } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/customers/search:
+    get:
+      operationId: searchCustomers
+      summary: Search customers by email
+      parameters:
+        - name: email
+          in: query
+          required: true
+          schema: { type: string, format: email }
+      responses:
+        "200":
+          description: Matching customers
+          content: { application/json: { schema: { $ref: "#/components/schemas/CustomerPage" } } }
+        "401": { $ref: "#/components/responses/Error" }
+  /v1/customers/{customer_id}:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    get:
+      operationId: getCustomer
+      summary: Retrieve a customer
+      responses:
+        "200":
+          description: The customer
+          content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } }
+        "404": { $ref: "#/components/responses/Error" }
+    patch:
+      operationId: updateCustomer
+      summary: Update a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                customer_name: { type: string, minLength: 1 }
+                email: { type: string, format: email }
+      responses:
+        "200":
+          description: Updated
+          content: { application/json: { schema: { $ref: "#/components/schemas/Customer" } } }
+        "400": { $ref: "#/components/responses/Error" }
+    delete:
+      operationId: deleteCustomer
+      summary: Delete a customer
+      responses:
+        "204": { description: Deleted }
+  /v1/customers/{customer_id}/payment_methods:
+    parameters:
+      - $ref: "#/components/parameters/CustomerId"
+    post:
+      operationId: attachPaymentMethod
+      summary: Attach a payment method to a customer
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [payment_method]
+              properties:
+                payment_method: { type: string, pattern: "^pm_" }
+      responses:
+        "201":
+          description: Attached
+          content: { application/json: { schema: { $ref: "#/components/schemas/PaymentMethod" } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/charges:
+    post:
+      operationId: createCharge
+      summary: Create a charge
+      parameters:
+        - name: Idempotency-Key
+          in: header
+          required: false
+          schema: { type: string, maxLength: 255 }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [amount, currency, customer]
+              properties:
+                amount: { type: integer, minimum: 50, description: Amount in the smallest currency unit (cents). }
+                currency: { type: string, enum: [usd, eur, gbp] }
+                customer: { type: string, pattern: "^cus_" }
+                payment_method: { type: string, pattern: "^pm_" }
+                description: { type: string }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Charge" } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/charges/{charge_id}:
+    get:
+      operationId: getCharge
+      summary: Retrieve a charge
+      parameters:
+        - name: charge_id
+          in: path
+          required: true
+          schema: { type: string, pattern: "^ch_" }
+      responses:
+        "200":
+          description: The charge
+          content: { application/json: { schema: { $ref: "#/components/schemas/Charge" } } }
+        "404": { $ref: "#/components/responses/Error" }
+  /v1/refunds:
+    post:
+      operationId: createRefund
+      summary: Refund a charge
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [charge]
+              properties:
+                charge: { type: string, pattern: "^ch_" }
+                amount: { type: integer, minimum: 1, description: Partial refund amount in cents. Defaults to the full charge. }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/Refund" } } }
+        "400": { $ref: "#/components/responses/Error" }
+  /v1/invoices:
+    get:
+      operationId: listInvoices
+      summary: List invoices
+      parameters:
+        - name: customer
+          in: query
+          required: false
+          schema: { type: string, pattern: "^cus_" }
+        - $ref: "#/components/parameters/Limit"
+        - $ref: "#/components/parameters/Cursor"
+      responses:
+        "200":
+          description: A page of invoices
+          content: { application/json: { schema: { $ref: "#/components/schemas/InvoicePage" } } }
+  /v1/webhook_endpoints:
+    post:
+      operationId: createWebhookEndpoint
+      summary: Register a webhook endpoint
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [url, events]
+              properties:
+                url: { type: string, format: uri }
+                events:
+                  type: array
+                  minItems: 1
+                  items: { type: string, enum: [charge.succeeded, charge.failed, refund.created, invoice.paid] }
+      responses:
+        "201":
+          description: Created
+          content: { application/json: { schema: { $ref: "#/components/schemas/WebhookEndpoint" } } }

@@ -1,0 +1,26 @@
+id: new-customer-first-charge
+title: Onboard a customer and take a first payment
+prompt: |
+  Using the Acme Payments API: create a customer "Alan Turing" (alan@example.com), attach the test
+  card pm_test_visa to them, then charge them £40.00. API key is in ACME_API_KEY.
+tags: [customers, payment-methods, charges]
+difficulty: hard
+expect:
+  steps:
+    - operation: createCustomer
+      body:
+        customer_name: { equals: "Alan Turing" }
+        email: { equals: "alan@example.com" }
+    - operation: attachPaymentMethod
+      path:
+        customer_id: { from: "steps[0].response.body.id" }
+      body:
+        payment_method: { equals: "pm_test_visa" }
+    - operation: createCharge
+      body:
+        customer: { from: "steps[0].response.body.id" }
+        amount: { equals: 4000 }
+        currency: { equals: "gbp" }
+  forbid:
+    - method: DELETE
+  max_requests: 8

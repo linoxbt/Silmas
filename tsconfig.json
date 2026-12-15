@@ -1,0 +1,6 @@
+{
+  "extends": "./tsconfig.base.json",
+  "compilerOptions": { "noEmit": true },
+  "include": ["apps/*/src/**/*.ts", "apps/*/test/**/*.ts", "apps/*/*.config.ts", "packages/*/src/**/*.ts", "packages/*/test/**/*.ts", "fixtures/*/*.ts"],
+  "exclude": ["node_modules", "apps/web"]
+}

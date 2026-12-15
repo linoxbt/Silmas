@@ -1,0 +1,32 @@
+version: 1
+project: acme-payments
+sources:
+  spec:
+    path: openapi/acme.yaml
+  docs:
+    - type: repo
+      path: docs/
+      include: ["**/*.md", "**/*.mdx"]
+triggers:
+  pull_request:
+    paths: ["docs/**", "openapi/**", ".silmas/**"]
+  schedule: "0 2 * * *"
+profiles:
+  - id: claude-plan
+    model: anthropic/claude-sonnet-5-5
+    mode: plan
+    retrieval: docs+spec
+  - id: gpt-plan
+    model: openai/gpt-5.5
+    mode: plan
+    retrieval: docs+spec
+repeats: { pull_request: 5, baseline: 10 }
+target:
+  type: mock
+  credential_env: ACME_API_KEY
+gating:
+  fail_on: regression
+  alpha: 0.10
+  min_drop_pct: 20
+  model_specific_gates: false
+tasks: .silmas/tasks/

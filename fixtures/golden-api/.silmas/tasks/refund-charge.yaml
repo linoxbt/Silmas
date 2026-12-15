@@ -1,0 +1,12 @@
+id: refund-charge
+title: Refund a charge in full
+prompt: |
+  Using the Acme Payments API, fully refund the charge ch_3kd9a. API key is in ACME_API_KEY.
+tags: [refunds]
+expect:
+  steps:
+    - operation: createRefund
+      body:
+        charge: { equals: "ch_3kd9a" }
+        amount: { absent: true }
+  max_requests: 3
