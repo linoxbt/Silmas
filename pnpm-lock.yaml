@@ -48,15 +48,34 @@ importers:
       '@silmas/db':
         specifier: workspace:*
         version: link:../../packages/db
-      '@silmas/golden-api':
+      '@silmas/exec':
         specifier: workspace:*
-        version: link:../../fixtures/golden-api
+        version: link:../../packages/exec
+      '@silmas/ingest':
+        specifier: workspace:*
+        version: link:../../packages/ingest
+      '@silmas/recorder':
+        specifier: workspace:*
+        version: link:../recorder
+      '@silmas/verify':
+        specifier: workspace:*
+        version: link:../../packages/verify
       '@trigger.dev/sdk':
         specifier: ^4.9.8
         version: 4.9.8(ai@7.1.6(zod@4.6.7))(zod@4.6.7)
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+    devDependencies:
+      '@silmas/agents':
+        specifier: workspace:*
+        version: link:../../packages/agents
+      '@silmas/golden-api':
+        specifier: workspace:*
+        version: link:../../fixtures/golden-api
+      ai:
+        specifier: ^7.1.6
+        version: 7.1.6(zod@4.6.7)
 
   fixtures/golden-api: {}
 
@@ -74,6 +93,9 @@ importers:
       '@silmas/core':
         specifier: workspace:*
         version: link:../core
+      '@silmas/exec':
+        specifier: workspace:*
+        version: link:../exec
       '@silmas/ingest':
         specifier: workspace:*
         version: link:../ingest
