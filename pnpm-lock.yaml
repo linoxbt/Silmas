@@ -114,6 +114,12 @@ importers:
       '@silmas/core':
         specifier: workspace:*
         version: link:../core
+      '@silmas/db':
+        specifier: workspace:*
+        version: link:../db
+      ai:
+        specifier: ^7.1.6
+        version: 7.1.6(zod@4.6.7)
       mdast-util-to-string:
         specifier: ^4.0.0
         version: 4.0.0
@@ -132,6 +138,10 @@ importers:
       yaml:
         specifier: ^2.9.1
         version: 2.9.1
+    devDependencies:
+      '@silmas/golden-api':
+        specifier: workspace:*
+        version: link:../../fixtures/golden-api
 
   packages/verify:
     dependencies:
