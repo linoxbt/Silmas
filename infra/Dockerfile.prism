@@ -1,0 +1,3 @@
+# Prism mock / validation proxy (spec 6.4). Pin by digest in production.
+FROM stoplight/prism:5
+ENTRYPOINT ["prism"]
