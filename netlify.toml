@@ -1,9 +1,11 @@
 # Netlify build for the Silmas web app (Next.js, OpenNext adapter).
+# The database is any Postgres 16+ with pgvector, given as DATABASE_URL (scoped to builds and
+# functions); the build applies pending migrations to it before building the app.
 # Secrets (SILMAS_MASTER_KEY, SILMAS_URL_SIGNING_KEY, model keys, GitHub App keys) are set in the
 # Netlify UI or CLI, never here: values in this file are build-only and committed.
 [build]
   base = "apps/web"
-  command = "pnpm run build"
+  command = "if [ -n \"$DATABASE_URL\" ]; then pnpm --filter @silmas/db migrate; fi && pnpm run build"
   publish = ".next"
 
 [build.environment]

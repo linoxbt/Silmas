@@ -12,7 +12,6 @@
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.13",
-    "@netlify/database": "^2.0.4",
     "@silmas/analysis": "workspace:*",
     "@silmas/core": "workspace:*",
     "@silmas/db": "workspace:*",

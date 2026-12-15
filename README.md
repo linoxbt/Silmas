@@ -114,8 +114,8 @@ process; with it, they are queued on Trigger.dev (`apps/worker/src/trigger`).
 
 `netlify.toml` builds `apps/web` with the Next.js runtime. On Netlify:
 
-- **Database:** Netlify Database applies `apps/web/netlify/database/migrations` on each deploy. The app reads
-  `NETLIFY_DB_URL` when `DATABASE_URL` is not set.
+- **Database:** any Postgres 16+ with the pgvector extension (Neon, Supabase, RDS and others), given as
+  `DATABASE_URL` with the Builds and Functions scopes. Each build applies pending migrations to it first.
 - **Storage:** snapshots, transcripts and traffic go to Netlify Blobs (store `silmas`).
 - **Runs:** queued runs go to the `execute-run-background` function, which has up to 15 minutes per run. Requests to
   it are signed with `SILMAS_URL_SIGNING_KEY`.
@@ -124,6 +124,7 @@ Set these in the Netlify UI (Project configuration > Environment variables), mar
 
 | Variable | Purpose |
 | --- | --- |
+| `DATABASE_URL` | Postgres connection string. Without it the landing page works but the dashboard and API do not. |
 | `SILMAS_MASTER_KEY` | Encrypts stored secrets. Any long random string; keep it stable. |
 | `SILMAS_URL_SIGNING_KEY` | Signs blob download links and background-run requests. |
 | `SILMAS_BOOTSTRAP_SECRET` | Allows the one-time bootstrap below. Delete it afterwards. |
