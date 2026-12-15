@@ -157,6 +157,10 @@ importers:
       ajv-formats:
         specifier: ^3.0.1
         version: 3.0.1(ajv@8.20.0)
+    devDependencies:
+      '@silmas/golden-api':
+        specifier: workspace:*
+        version: link:../../fixtures/golden-api
 
 packages:
 

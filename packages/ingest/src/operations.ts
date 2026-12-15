@@ -157,6 +157,6 @@ export function matchPath(index: OperationIndex, path: string): PathMatch[] {
 export function normalisePathForSignature(path: string): string {
   return path
     .split("/")
-    .map((s) => (/^[a-z]{2,5}_[A-Za-z0-9]+$|^\d+$|^[0-9a-f-]{16,}$/i.test(s) || /^\{.+\}$/.test(s) ? "{id}" : s))
+    .map((s) => (/^[a-z]{2,5}_(?=[A-Za-z0-9]*\d)[A-Za-z0-9]+$|^\d+$|^[0-9a-f-]{16,}$/i.test(s) || /^\{.+\}$/.test(s) ? "{id}" : s))
     .join("/");
 }
