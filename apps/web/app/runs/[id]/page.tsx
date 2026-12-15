@@ -1,7 +1,8 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { appDeps } from "@/server/deps";
-import { pct, runPage } from "@/server/dashboard";
+import { feedbackFor, pct, runPage } from "@/server/dashboard";
+import { sendFeedback } from "@/server/actions";
 import { requireViewer } from "@/server/session";
 import { Badge, Rate, Shell, ago } from "@/components";
 
@@ -18,6 +19,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
   const stageStatus = new Map(stages.map((s) => [s.stage, s.status]));
   const counts = (summary.counts ?? {}) as Record<string, number>;
   const live = run.status === "queued" || run.status === "running";
+  const votes = await feedbackFor(appDeps().db, findings.map((f) => f.id));
   return (
     <Shell>
       {live && <meta httpEquiv="refresh" content="5" />}
@@ -101,6 +103,17 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
                   </Link>
                 ))}
               </div>
+              <form action={sendFeedback} className="feedback">
+                <input type="hidden" name="finding" value={f.id} />
+                <input type="hidden" name="run" value={run.id} />
+                <span className="sub">Was this finding right?</span>
+                <button type="submit" name="verdict" value="useful">
+                  Useful{votes.get(f.id)?.useful ? ` · ${votes.get(f.id)!.useful}` : ""}
+                </button>
+                <button type="submit" name="verdict" value="wrong">
+                  Wrong{votes.get(f.id)?.wrong ? ` · ${votes.get(f.id)!.wrong}` : ""}
+                </button>
+              </form>
             </div>
           );
         })

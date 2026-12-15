@@ -1,7 +1,9 @@
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { appDeps } from "@/server/deps";
-import { projectPage } from "@/server/dashboard";
+import { projectPage, projectSecrets } from "@/server/dashboard";
+import { removeSecret } from "@/server/actions";
+import { SecretForm } from "@/secrets-form";
 import { requireViewer } from "@/server/session";
 import { Badge, Shell, ago } from "@/components";
 
@@ -13,6 +15,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   const data = await projectPage(appDeps().db, viewer, id);
   if (!data) notFound();
   const { project, runs, baseline, heatmap, heatmapRunId } = data;
+  const secrets = (await projectSecrets(appDeps().db, viewer, project.id)) ?? [];
   return (
     <Shell>
       <h1>{project.slug}</h1>
@@ -103,6 +106,37 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
             </tbody>
           </table>
         )}
+      </div>
+
+      <h2>Secrets</h2>
+      <p className="sub">
+        Sandbox credentials, sealed with envelope encryption. Values are write-only: agents see a placeholder and the recorder swaps in the real
+        value on the way out.
+      </p>
+      <div className="panel">
+        {secrets.length > 0 && (
+          <table>
+            <tbody>
+              {secrets.map((s) => (
+                <tr key={s.name}>
+                  <td className="mono">{s.name}</td>
+                  <td className="sub">updated {ago(s.createdAt)}</td>
+                  <td className="num">
+                    <form action={removeSecret}>
+                      <input type="hidden" name="project" value={project.id} />
+                      <input type="hidden" name="slug" value={project.slug} />
+                      <input type="hidden" name="name" value={s.name} />
+                      <button type="submit" className="link-button">
+                        Delete
+                      </button>
+                    </form>
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
+        <SecretForm projectId={project.id} slug={project.slug} />
       </div>
     </Shell>
   );

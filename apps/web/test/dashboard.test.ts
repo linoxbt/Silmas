@@ -1,10 +1,10 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { MemoryBlobStore } from "@silmas/core";
+import { LocalKms, MemoryBlobStore, openSecret } from "@silmas/core";
 import { closeDb, seedProject, testDb } from "@silmas/db";
 import { GOLDEN_ROOT, materializeGolden } from "@silmas/golden-api";
 import { createRun, createStageHandlers, directorySource, executeRun } from "@silmas/worker";
 import { issueApiToken } from "../src/server/api";
-import { listProjects, projectPage, runPage, trialPage, viewerForToken } from "../src/server/dashboard";
+import { deleteSecret, feedbackFor, listProjects, projectPage, projectSecrets, putSecret, recordFeedback, runPage, trialPage, viewerForToken } from "../src/server/dashboard";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -39,5 +39,28 @@ describe("phase 9: dashboard read models", () => {
     expect(await runPage(db, outsider, run.id)).toBeNull();
     expect(await projectPage(db, outsider, "dash")).toBeNull();
     expect(await trialPage(db, outsider, run.id, trialId)).toBeNull();
+
+    // feedback on findings, only from the owning org
+    const fid = page.findings[0]!.id;
+    expect(await recordFeedback(db, viewer, fid, "useful")).toBe(true);
+    expect(await recordFeedback(db, outsider, fid, "wrong")).toBe(false);
+    expect((await feedbackFor(db, [fid])).get(fid)).toEqual({ useful: 1, wrong: 0 });
+
+    // secrets: sealed, listed by name only, tenancy-checked
+    const kms = new LocalKms("test-master-key");
+    expect(await putSecret(db, kms, viewer, project.id, "bad-name", "x")).toMatch(/letters/);
+    expect(await putSecret(db, kms, outsider, project.id, "SANDBOX_KEY", "x")).toBe("not found");
+    expect(await putSecret(db, kms, viewer, project.id, "SANDBOX_KEY", "sk_test_1")).toBeNull();
+    expect(await putSecret(db, kms, viewer, project.id, "SANDBOX_KEY", "sk_test_2")).toBeNull();
+    const listed = (await projectSecrets(db, viewer, project.id))!;
+    expect(listed.map((x) => x.name)).toEqual(["SANDBOX_KEY"]);
+    expect(JSON.stringify(listed)).not.toContain("sk_test");
+    expect(await projectSecrets(db, outsider, project.id)).toBeNull();
+    const row = await db.query.secrets.findFirst({ where: (t, { eq }) => eq(t.projectId, project.id) });
+    expect(await openSecret(kms, row!)).toBe("sk_test_2");
+    await deleteSecret(db, outsider, project.id, "SANDBOX_KEY");
+    expect((await projectSecrets(db, viewer, project.id))!).toHaveLength(1);
+    await deleteSecret(db, viewer, project.id, "SANDBOX_KEY");
+    expect((await projectSecrets(db, viewer, project.id))!).toHaveLength(0);
   }, 120_000);
 });

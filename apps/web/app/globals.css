@@ -73,3 +73,9 @@ form.login input { width: 100%; padding: 9px 10px; font: 13px var(--mono); borde
 button.primary { background: var(--accent); color: white; border: 0; border-radius: 6px; padding: 8px 14px; font: 600 13px var(--sans); cursor: pointer; }
 .empty { padding: 28px; text-align: center; color: var(--muted); }
 .error { color: var(--fail); }
+.feedback { display: flex; gap: 8px; align-items: center; margin-top: 10px; }
+.feedback button, .link-button { background: none; border: 1px solid var(--line); border-radius: 6px; padding: 3px 10px; font: 12px var(--sans); color: var(--ink); cursor: pointer; }
+.feedback button:hover, .link-button:hover { border-color: var(--accent); color: var(--accent); }
+.secret-form { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; padding: 12px; border-top: 1px solid var(--line); }
+.secret-form:first-child { border-top: 0; }
+.secret-form input { padding: 6px 9px; font: 13px var(--mono); border: 1px solid var(--line); border-radius: 6px; background: var(--bg); color: var(--ink); }

@@ -1,10 +1,11 @@
 import { docsHeatmap } from "@silmas/analysis";
-import { hashToken } from "@silmas/core";
+import { hashToken, newId, sealSecret, type Kms } from "@silmas/core";
 import {
   and,
   apiTokens,
   desc,
   eq,
+  feedback,
   findings,
   inArray,
   projects,
@@ -12,6 +13,7 @@ import {
   retrievalEvents,
   runs,
   runStages,
+  secrets,
   taskResults,
   trials,
   type Db,
@@ -113,3 +115,50 @@ export async function trialPage(db: Db, v: Viewer, runId: string, trialId: strin
 }
 
 export const pct = (pass: number, n: number) => (n ? `${Math.round((pass / n) * 100)}%` : "–");
+
+export async function recordFeedback(db: Db, v: Viewer, findingId: string, verdict: "useful" | "wrong", note?: string) {
+  const f = await db.query.findings.findFirst({ where: eq(findings.id, findingId) });
+  if (!f || f.orgId !== v.orgId) return false;
+  const run = await db.query.runs.findFirst({ where: eq(runs.id, f.runId) });
+  if (!run || !visible(v, run)) return false;
+  await db.insert(feedback).values({ id: newId("fbk"), findingId, verdict, note: note?.slice(0, 2000) || null });
+  return true;
+}
+
+export async function feedbackFor(db: Db, findingIds: string[]) {
+  if (!findingIds.length) return new Map<string, { useful: number; wrong: number }>();
+  const rows = await db.select().from(feedback).where(inArray(feedback.findingId, findingIds));
+  const m = new Map<string, { useful: number; wrong: number }>();
+  for (const r of rows) {
+    const e = m.get(r.findingId) ?? { useful: 0, wrong: 0 };
+    if (r.verdict === "useful") e.useful++;
+    else e.wrong++;
+    m.set(r.findingId, e);
+  }
+  return m;
+}
+
+export async function projectSecrets(db: Db, v: Viewer, projectId: string) {
+  const p = await db.query.projects.findFirst({ where: eq(projects.id, projectId) });
+  if (!p || !visible(v, p)) return null;
+  return db.select({ name: secrets.name, createdAt: secrets.createdAt }).from(secrets).where(eq(secrets.projectId, projectId)).orderBy(secrets.name);
+}
+
+export async function putSecret(db: Db, kms: Kms, v: Viewer, projectId: string, name: string, value: string) {
+  const p = await db.query.projects.findFirst({ where: eq(projects.id, projectId) });
+  if (!p || !visible(v, p)) return "not found";
+  if (!/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(name)) return "Names are letters, digits and underscores.";
+  if (!value || value.length > 8192) return "The value must be 1 to 8192 characters.";
+  const sealed = await sealSecret(kms, value);
+  await db
+    .insert(secrets)
+    .values({ id: newId("sec"), orgId: p.orgId, projectId, name, ...sealed })
+    .onConflictDoUpdate({ target: [secrets.projectId, secrets.name], set: { ciphertext: sealed.ciphertext, dekWrapped: sealed.dekWrapped, kmsKeyId: sealed.kmsKeyId, createdAt: new Date() } });
+  return null;
+}
+
+export async function deleteSecret(db: Db, v: Viewer, projectId: string, name: string) {
+  const p = await db.query.projects.findFirst({ where: eq(projects.id, projectId) });
+  if (!p || !visible(v, p)) return;
+  await db.delete(secrets).where(and(eq(secrets.projectId, projectId), eq(secrets.name, name)));
+}
