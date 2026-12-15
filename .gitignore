@@ -10,3 +10,4 @@ dist/
 coverage/
 !apps/action/dist/
 *.tsbuildinfo
+__pycache__/
