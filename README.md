@@ -120,7 +120,7 @@ process; with it, they are queued on Trigger.dev (`apps/worker/src/trigger`).
 - **Runs:** queued runs go to the `execute-run-background` function, which has up to 15 minutes per run. Requests to
   it are signed with `SILMAS_URL_SIGNING_KEY`.
 
-Set these in the Netlify UI (Project configuration > Environment variables), marked as secret, then redeploy:
+Set these in the Netlify UI (Project configuration > Environment variables), then redeploy. Mark them as secret and limit their scopes where your plan allows (the Free plan does not):
 
 | Variable | Purpose |
 | --- | --- |
