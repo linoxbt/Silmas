@@ -16,16 +16,7 @@ await build({
   target: "node22",
   legalComments: "none",
   logLevel: "warning",
-  // CommonJS dependencies inside an ES module bundle need require, __filename and __dirname
-  banner: {
-    js: [
-      "import { createRequire as __silmasCreateRequire } from 'node:module';",
-      "import { fileURLToPath as __silmasFileURLToPath } from 'node:url';",
-      "import { dirname as __silmasDirname } from 'node:path';",
-      "const require = __silmasCreateRequire(import.meta.url);",
-      "const __filename = __silmasFileURLToPath(import.meta.url);",
-      "const __dirname = __silmasDirname(__filename);",
-    ].join("\n"),
-  },
+  // No require/__filename/__dirname shim here: Netlify's packager bundles this file once more and
+  // adds its own, and a second copy is a duplicate declaration that crashes the function on load.
 });
 console.log("bundled netlify/functions/execute-run-background.mjs");
