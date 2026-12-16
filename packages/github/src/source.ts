@@ -1,7 +1,7 @@
-import { spawn } from "node:child_process";
-import { mkdtemp, mkdir, access } from "node:fs/promises";
+import { mkdtemp, mkdir, access, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join, resolve, sep } from "node:path";
+import { gunzipSync } from "node:zlib";
 import type { GitHubApp } from "./client";
 
 /**
@@ -31,10 +31,7 @@ export class GitHubTarballSource {
           const gh = await this.app.installation(installationId);
           const tgz = Buffer.from(await gh.tarball(repo, sha));
           await extract(tgz, dir);
-          await new Promise<void>((res, rej) => {
-            const p = spawn("touch", [join(dir, ".silmas-complete")]);
-            p.on("exit", (c) => (c === 0 ? res() : rej(new Error("touch failed"))));
-          });
+          await writeFile(join(dir, ".silmas-complete"), "");
           return dir;
         })(),
       );
@@ -42,14 +39,64 @@ export class GitHubTarballSource {
   }
 }
 
-/** Extract a gzipped tarball, dropping GitHub's top-level `owner-repo-sha/` directory. */
-export function extract(tgz: Buffer, dir: string): Promise<void> {
-  return new Promise((resolve, reject) => {
-    const p = spawn("tar", ["-xzf", "-", "-C", dir, "--strip-components=1", "--no-same-owner"], { stdio: ["pipe", "ignore", "pipe"] });
-    let err = "";
-    p.stderr.on("data", (d) => (err += d));
-    p.on("error", reject);
-    p.on("exit", (code) => (code === 0 ? resolve() : reject(new Error(`tar failed: ${err.slice(0, 300)}`))));
-    p.stdin.end(tgz);
-  });
+/**
+ * Extract a gzipped tarball, dropping GitHub's top-level `owner-repo-sha/` directory. Done in Node,
+ * not with the tar command, which serverless runtimes may not have. Handles ustar prefixes, pax and
+ * GNU long names; skips links and anything that would land outside `dir`.
+ */
+export async function extract(tgz: Buffer, dir: string): Promise<void> {
+  const buf = gunzipSync(tgz);
+  const root = resolve(dir);
+  const text = (b: Buffer) => {
+    const end = b.indexOf(0);
+    return b.subarray(0, end === -1 ? b.length : end).toString("utf8");
+  };
+  let off = 0;
+  let nextName: string | undefined;
+  while (off + 512 <= buf.length) {
+    const h = buf.subarray(off, off + 512);
+    if (h.every((b) => b === 0)) break;
+    const size = parseInt(text(h.subarray(124, 136)).trim() || "0", 8);
+    const type = String.fromCharCode(h[156] || 48);
+    const body = buf.subarray(off + 512, off + 512 + size);
+    off += 512 + Math.ceil(size / 512) * 512;
+    if (type === "g") continue;
+    if (type === "x") {
+      const path = paxPath(body);
+      if (path) nextName = path;
+      continue;
+    }
+    if (type === "L") {
+      nextName = text(body);
+      continue;
+    }
+    const prefix = text(h.subarray(345, 500));
+    const name = nextName ?? (prefix ? `${prefix}/${text(h.subarray(0, 100))}` : text(h.subarray(0, 100)));
+    nextName = undefined;
+    const rel = name.split("/").slice(1).join("/");
+    if (!rel) continue;
+    const target = resolve(root, rel);
+    if (!target.startsWith(root + sep)) continue;
+    if (type === "5") await mkdir(target, { recursive: true });
+    else if (type === "0" || type === "7") {
+      await mkdir(dirname(target), { recursive: true });
+      await writeFile(target, body);
+    }
+  }
+}
+
+/** The `path` record of a pax extended header ("<len> path=<value>\n" records). */
+function paxPath(body: Buffer): string | undefined {
+  let i = 0;
+  while (i < body.length) {
+    const space = body.indexOf(0x20, i);
+    if (space === -1) break;
+    const len = parseInt(body.subarray(i, space).toString("utf8"), 10);
+    if (!len) break;
+    const record = body.subarray(space + 1, i + len - 1).toString("utf8");
+    const eq = record.indexOf("=");
+    if (record.slice(0, eq) === "path") return record.slice(eq + 1);
+    i += len;
+  }
+  return undefined;
 }

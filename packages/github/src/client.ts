@@ -131,6 +131,11 @@ export class InstallationClient {
       throw e;
     }
   }
+  /** The commit SHA a branch, tag or SHA points at. */
+  async commitSha(repo: string, ref: string): Promise<string> {
+    const c = await this.r<{ sha: string }>("GET", `/repos/${repo}/commits/${encodeURIComponent(ref)}`);
+    return c.sha;
+  }
   tarball(repo: string, ref: string) {
     return this.r<ArrayBuffer>("GET", `/repos/${repo}/tarball/${encodeURIComponent(ref)}`, undefined, "application/vnd.github+json");
   }

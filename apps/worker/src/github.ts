@@ -1,4 +1,4 @@
-import { and, eq, findings, projects, type Db } from "@silmas/db";
+import { and, eq, findings, githubInstallations, projects, type Db } from "@silmas/db";
 import { LocalKms, type Kms } from "@silmas/core";
 import { appFromConfig, completeCheckRun, GitHubApp, GitHubTarballSource, loadGitHubAppConfig, suggestionComment, type GitHubRunContext } from "@silmas/github";
 import type { RunRow } from "./pipeline/context";
@@ -7,15 +7,40 @@ import { runtimeHooks } from "./runtime";
 
 const ctxOf = (run: RunRow) => (run.summary as { github?: GitHubRunContext } | null)?.github;
 
-/** Source provider for GitHub-triggered runs: tarball of the head or base SHA. */
-export function githubSource(app: GitHubApp, fallback?: SourceProvider): SourceProvider {
+/**
+ * GitHub context for a run started from the API or CLI rather than a webhook: the installation that
+ * covers the project's repository, and the commits its ref and default branch point at.
+ */
+export async function contextFromProject(app: GitHubApp, db: Db, run: RunRow): Promise<GitHubRunContext | undefined> {
+  const project = await db.query.projects.findFirst({ where: eq(projects.id, run.projectId) });
+  if (!project?.repo) return undefined;
+  const repo = project.repo;
+  const insts = await db.select().from(githubInstallations).where(eq(githubInstallations.orgId, run.orgId));
+  const inst = insts.find((i) => i.repos.some((r) => r.toLowerCase() === repo.toLowerCase())) ?? (insts.length === 1 ? insts[0] : undefined);
+  if (!inst) return undefined;
+  const client = await app.installation(inst.installationId);
+  const headSha = run.headSha ?? (await client.commitSha(repo, run.ref ?? project.defaultBranch));
+  const baseSha = run.baseSha ?? (await client.commitSha(repo, project.defaultBranch));
+  return { installationId: inst.installationId, repo, headSha, baseSha };
+}
+
+/**
+ * Source provider for runs on GitHub repositories: tarball of the head or base SHA. Webhook runs carry
+ * their GitHub context; API and CLI runs get it from the project's repository when `db` is given.
+ */
+export function githubSource(app: GitHubApp, fallback?: SourceProvider, db?: Db): SourceProvider {
   const tarballs = new GitHubTarballSource(app, process.env.SILMAS_CHECKOUT_DIR);
+  const derived = new Map<string, Promise<GitHubRunContext | undefined>>();
   return {
     async checkout(run, which) {
-      const gh = ctxOf(run);
+      let gh = ctxOf(run);
+      if (!gh && db) {
+        if (!derived.has(run.id)) derived.set(run.id, contextFromProject(app, db, run));
+        gh = await derived.get(run.id);
+      }
       if (!gh) {
         if (fallback) return fallback.checkout(run, which);
-        throw new Error(`run ${run.id} has no GitHub context and no fallback source`);
+        throw new Error(`run ${run.id} has no GitHub context: give the project a repository the GitHub App is installed on`);
       }
       const sha = which === "base" ? gh.baseSha : gh.headSha;
       if (!sha) throw new Error(`run ${run.id} has no ${which} SHA`);
@@ -76,7 +101,7 @@ export function installGitHubIntegration(db: Db, env = process.env, kms: Kms | u
     const cfg = await loadGitHubAppConfig(db, kms, env);
     if (!cfg) return false;
     const app = appFromConfig(cfg, env);
-    runtimeHooks.source = githubSource(app, runtimeHooks.source);
+    runtimeHooks.source = githubSource(app, runtimeHooks.source, db);
     const prev = runtimeHooks.onReport;
     runtimeHooks.onReport = async (run, report) => {
       await prev?.(run, report);
