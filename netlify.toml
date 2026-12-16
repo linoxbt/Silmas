@@ -14,3 +14,8 @@
 
 [functions]
   node_bundler = "esbuild"
+
+# Next.js runtime. Netlify only adds it on its own for sites set up through its UI; this site was
+# created through the API, so it is declared here. No version pin: Netlify installs the current one.
+[[plugins]]
+  package = "@netlify/plugin-nextjs"
