@@ -198,7 +198,7 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
       head_sha: s.headSha,
       status: "in_progress",
       external_id: runId,
-      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/r/${runId}` : undefined,
+      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
       output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
     });
     checkRunId = check.id;

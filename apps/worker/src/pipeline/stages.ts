@@ -510,7 +510,7 @@ async function report(ctx: Ctx) {
     repeats: run.repeats,
     reusedTasks: sel.reused,
     costUsd: run.costUsd,
-    reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/r/${run.id}` : undefined,
+    reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/runs/${run.id}` : undefined,
     gatingDisabledReason: run.trigger === "pull_request" && providers.size < 2 ? "the GitHub App needs at least two profiles on different providers before it can fail a pull request (A6)." : undefined,
   });
   // Runs that could not observe the agents (missing keys, provider outages, broken sandbox) must never read

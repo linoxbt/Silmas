@@ -32,7 +32,7 @@ export async function reportToGitHub(app: GitHubApp, db: Db, run: RunRow, report
   const gh = ctxOf(run);
   if (!gh?.checkRunId) return { posted: false };
   const client = await app.installation(gh.installationId);
-  const batches = await completeCheckRun(client, gh.repo, gh.checkRunId, report.check, appUrl ? `${appUrl.replace(/\/$/, "")}/r/${run.id}` : undefined);
+  const batches = await completeCheckRun(client, gh.repo, gh.checkRunId, report.check, appUrl ? `${appUrl.replace(/\/$/, "")}/runs/${run.id}` : undefined);
   let suggestions = 0;
   const project = await db.query.projects.findFirst({ where: eq(projects.id, run.projectId) });
   if (run.prNumber && (project?.settings as { suggestions?: boolean } | undefined)?.suggestions) {

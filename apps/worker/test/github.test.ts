@@ -99,7 +99,7 @@ describe("phase 8: GitHub App", () => {
     expect(done.conclusion).toBe("failure");
 
     const patch = calls.find((c) => c.method === "PATCH" && c.path === "/repos/acme/golden/check-runs/555")!;
-    expect(patch.body).toMatchObject({ status: "completed", conclusion: "failure", details_url: `https://app.silmas.test/r/${run.id}` });
+    expect(patch.body).toMatchObject({ status: "completed", conclusion: "failure", details_url: `https://app.silmas.test/runs/${run.id}` });
     expect(patch.body.output.title).toBe("Documentation regression detected");
     expect(patch.body.output.summary).toContain("create-customer");
     expect(patch.body.output.annotations[0]).toMatchObject({ path: "docs/guides/customers.md", annotation_level: "failure" });
