@@ -15,6 +15,7 @@ export function Shell({ children }: { children: ReactNode }) {
             <span>Silmas</span>
           </Link>
           <Link href="/projects">Projects</Link>
+          <Link href="/settings">Settings</Link>
           <form action={logout}>
             <button type="submit">Sign out</button>
           </form>

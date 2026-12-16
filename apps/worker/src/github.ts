@@ -1,5 +1,6 @@
 import { and, eq, findings, projects, type Db } from "@silmas/db";
-import { completeCheckRun, GitHubApp, GitHubTarballSource, suggestionComment, type GitHubRunContext } from "@silmas/github";
+import { LocalKms, type Kms } from "@silmas/core";
+import { appFromConfig, completeCheckRun, GitHubApp, GitHubTarballSource, loadGitHubAppConfig, suggestionComment, type GitHubRunContext } from "@silmas/github";
 import type { RunRow } from "./pipeline/context";
 import type { RunReport, SourceProvider } from "./pipeline/stages";
 import { runtimeHooks } from "./runtime";
@@ -55,15 +56,41 @@ export async function reportToGitHub(app: GitHubApp, db: Db, run: RunRow, report
   return { posted: true, batches, suggestions };
 }
 
-/** Register the GitHub integration with the worker runtime when the App is configured. */
-export function installGitHubIntegration(db: Db, env = process.env) {
-  const app = GitHubApp.fromEnv(env);
-  if (!app) return false;
-  runtimeHooks.source = githubSource(app, runtimeHooks.source);
-  const prev = runtimeHooks.onReport;
-  runtimeHooks.onReport = async (run, report) => {
-    await prev?.(run, report);
-    await reportToGitHub(app, db, run, report, env.SILMAS_APP_URL);
-  };
-  return true;
+let installed: Promise<boolean> | undefined;
+
+function kmsOrUndefined(): Kms | undefined {
+  try {
+    return new LocalKms();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Register the GitHub integration with the worker runtime when an App is configured, through
+ * GITHUB_APP_* variables or the App registered from the dashboard. Installs once per process: the
+ * hooks wrap each other, so installing twice would report every run to GitHub twice.
+ */
+export function installGitHubIntegration(db: Db, env = process.env, kms: Kms | undefined = kmsOrUndefined()): Promise<boolean> {
+  installed ??= (async () => {
+    const cfg = await loadGitHubAppConfig(db, kms, env);
+    if (!cfg) return false;
+    const app = appFromConfig(cfg, env);
+    runtimeHooks.source = githubSource(app, runtimeHooks.source);
+    const prev = runtimeHooks.onReport;
+    runtimeHooks.onReport = async (run, report) => {
+      await prev?.(run, report);
+      await reportToGitHub(app, db, run, report, env.SILMAS_APP_URL);
+    };
+    return true;
+  })().catch((e: unknown) => {
+    installed = undefined;
+    throw e;
+  });
+  return installed;
+}
+
+/** Tests only: forget the installed integration. */
+export function resetGitHubIntegration() {
+  installed = undefined;
 }

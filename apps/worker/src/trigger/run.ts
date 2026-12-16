@@ -16,13 +16,8 @@ export const executeRunTask = task({
   retry: { maxAttempts: 2 },
   run: async (payload: { runId: string }) => {
     const deps = await productionDeps();
-    installGitHubIntegrationOnce(deps.db);
+    await installGitHubIntegration(deps.db);
     const run = await executeRun(payload.runId, deps, await productionHandlers(deps));
     return { runId: run.id, status: run.status, conclusion: run.conclusion };
   },
 });
-
-let githubInstalled = false;
-function installGitHubIntegrationOnce(db: Parameters<typeof installGitHubIntegration>[0]) {
-  if (!githubInstalled) githubInstalled = installGitHubIntegration(db) || true;
-}
