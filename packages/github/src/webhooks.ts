@@ -73,7 +73,8 @@ export async function handleGitHubWebhook(deps: GitHubWebhookDeps, headers: Head
   try {
     result = await route(deps, event, payload);
   } catch (e) {
-    await deps.db.update(inboundDeliveries).set({ status: "failed", processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
+    // forget the delivery so GitHub's redelivery is processed instead of dropped as a duplicate
+    await deps.db.delete(inboundDeliveries).where(eq(inboundDeliveries.deliveryId, delivery));
     throw e;
   }
   await deps.db.update(inboundDeliveries).set({ status: result.action, processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
