@@ -21,6 +21,7 @@ export async function waitForRun(c: { call: (m: string, p: string) => Promise<an
 
 export function formatRun(run: any, findings: any[], url: string) {
   const lines = [`${run.title ?? `Silmas run ${run.id}`}`, `conclusion: ${run.conclusion ?? run.status}`];
+  if (run.error) lines.push(`error: ${run.error}`);
   if (run.tasks?.run != null) lines.push(`tasks: ${run.tasks.run} run, ${run.tasks.reused ?? 0} reused from baseline`);
   for (const f of findings) {
     const p = f.passage ?? {};
