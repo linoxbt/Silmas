@@ -46,7 +46,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       <p className="sub">{org?.name ?? "Organization"}</p>
       {notice && <p className={q.error ? "notice error" : "notice"}>{notice}</p>}
 
-      <section className="settings-block">
+      <section className="settings-block" id="github">
         <h2>GitHub App</h2>
         {cfg ? (
           <div className="panel settings-panel">
@@ -113,7 +113,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       </section>
 
       {myOrgs.length > 1 && (
-        <section className="settings-block">
+        <section className="settings-block" id="orgs">
           <h2>Organizations</h2>
           <div className="panel settings-panel org-list">
             {myOrgs.map((o) => (
@@ -129,7 +129,7 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       )}
 
       {admin && (
-        <section className="settings-block">
+        <section className="settings-block" id="tokens">
           <h2>API tokens</h2>
           <p className="sub">For the <code>silmas</code> CLI, the GitHub Action (as the <code>SILMAS_TOKEN</code> secret) and the REST API. A token is shown once, when you create it.</p>
           <div className="panel">
