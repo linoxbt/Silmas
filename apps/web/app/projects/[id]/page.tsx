@@ -82,7 +82,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
                     <td>
                       <Badge value={r.status === "completed" ? r.conclusion : r.status} />
                     </td>
-                    <td>{s.check?.title ?? r.error ?? (r.stage ? `${r.stage}…` : "")}</td>
+                    <td className="summary-cell">{s.check?.title ?? r.error ?? (r.stage ? `${r.stage}…` : "")}</td>
                     <td className="num">${r.costUsd.toFixed(2)}</td>
                     <td className="num">{ago(r.createdAt)}</td>
                   </tr>
@@ -113,7 +113,19 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
             <tbody>
               {heatmap.map((h) => (
                 <tr key={h.chunkId}>
-                  <td className="mono">{h.chunkId}</td>
+                  <td>
+                    {h.file ? (
+                      <>
+                        <span className="mono">
+                          {h.file}
+                          {h.line ? `:${h.line}` : ""}
+                        </span>
+                        {h.heading && <span className="passage-heading">{h.heading}</span>}
+                      </>
+                    ) : (
+                      <span className="mono">{h.chunkId}</span>
+                    )}
+                  </td>
                   <td className="num">{h.failing}</td>
                   <td className="num">{h.total}</td>
                   <td>

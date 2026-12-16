@@ -4,6 +4,7 @@ import { SESSION_PREFIX, sessionForToken } from "@silmas/github";
 import {
   and,
   apiTokens,
+  chunks,
   desc,
   eq,
   feedback,
@@ -62,7 +63,7 @@ export async function projectPage(db: Db, v: Viewer, idOrSlug: string) {
   const baseline = recent.find((r) => r.kind === "baseline" && r.status === "completed") ?? null;
   // docs heatmap over the most recent completed run: which chunks failing trials read
   const latest = recent.find((r) => r.status === "completed");
-  let heatmap: { chunkId: string; failing: number; total: number; rate: number }[] = [];
+  let heatmap: { chunkId: string; failing: number; total: number; rate: number; file: string | null; line: number | null; heading: string }[] = [];
   if (latest) {
     const ts = await db.select({ id: trials.id, verdict: trials.verdict }).from(trials).where(eq(trials.runId, latest.id));
     const ids = ts.map((t) => t.id);
@@ -73,7 +74,23 @@ export async function projectPage(db: Db, v: Viewer, idOrSlug: string) {
     heatmap = [...m]
       .map(([chunkId, e]) => ({ chunkId, ...e, rate: e.total ? e.failing / e.total : 0 }))
       .sort((a, b) => b.failing - a.failing || b.rate - a.rate)
-      .slice(0, 25);
+      .slice(0, 25)
+      .map((h) => ({ ...h, file: null as string | null, line: null as number | null, heading: "" }));
+    // name each passage by file, line and heading, so people can find it
+    if (heatmap.length) {
+      const rows = await db
+        .select({ id: chunks.id, filePath: chunks.filePath, lineStart: chunks.lineStart, headingPath: chunks.headingPath, title: chunks.title })
+        .from(chunks)
+        .where(and(eq(chunks.projectId, project.id), inArray(chunks.id, heatmap.map((h) => h.chunkId))));
+      const byId = new Map(rows.map((r) => [r.id, r]));
+      for (const h of heatmap) {
+        const c = byId.get(h.chunkId);
+        if (!c) continue;
+        h.file = c.filePath;
+        h.line = c.lineStart;
+        h.heading = (c.headingPath.length ? c.headingPath : [c.title]).join(" › ");
+      }
+    }
   }
   return { project, runs: recent, baseline, heatmap, heatmapRunId: latest?.id ?? null };
 }

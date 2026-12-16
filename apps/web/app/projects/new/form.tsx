@@ -17,6 +17,8 @@ export function NewProjectForm({ repos, limited }: { repos: { name: string; take
   const [slug, setSlug] = useState(toSlug(firstFree));
   const [slugEdited, setSlugEdited] = useState(false);
   const [typed, setTyped] = useState(repos.length === 0);
+  const [filter, setFilter] = useState("");
+  const shown = filter ? repos.filter((r) => r.name.toLowerCase().includes(filter.trim().toLowerCase())) : repos;
 
   const pickRepo = (r: string) => {
     setRepo(r);
@@ -31,14 +33,28 @@ export function NewProjectForm({ repos, limited }: { repos: { name: string; take
       <fieldset>
         <legend>Repository</legend>
         {repos.length > 0 && !typed ? (
-          <div className="repo-list" role="radiogroup" aria-label="Repository">
-            {repos.map((r) => (
+          <div className="repo-picker">
+            {repos.length > 6 && (
+              <input
+                type="search"
+                className="field repo-filter"
+                placeholder={`Search ${repos.length} repositories`}
+                aria-label="Search repositories"
+                value={filter}
+                onChange={(e) => setFilter(e.target.value)}
+              />
+            )}
+            {repo && !shown.some((r) => r.name === repo) && <input type="hidden" name="repo" value={repo} />}
+            <div className="repo-list" role="radiogroup" aria-label="Repository">
+            {shown.length === 0 && <p className="repo-none">No repository matches “{filter}”.</p>}
+            {shown.map((r) => (
               <label key={r.name} className={repo === r.name ? "repo selected" : "repo"}>
                 <input type="radio" name="repo" value={r.name} checked={repo === r.name} onChange={() => pickRepo(r.name)} />
                 <span className="mono">{r.name}</span>
                 {r.taken && <span className="repo-note">has a project</span>}
               </label>
             ))}
+            </div>
             <button type="button" className="link-quiet" onClick={() => setTyped(true)}>
               Type a repository instead
             </button>
