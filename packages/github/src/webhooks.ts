@@ -1,5 +1,5 @@
 import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
-import { and, eq, githubInstallations, inboundDeliveries, projects, runs, type Db } from "@silmas/db";
+import { and, eq, githubInstallations, inboundDeliveries, projects, runs, sql, type Db } from "@silmas/db";
 import type { GitHubApp, InstallationClient } from "./client";
 import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 import { CHECK_RUN_NAME } from "./checks";
@@ -67,13 +67,26 @@ export async function handleGitHubWebhook(deps: GitHubWebhookDeps, headers: Head
     .values({ deliveryId: delivery, source: "github", event, action: payload.action ?? null })
     .onConflictDoNothing()
     .returning();
-  if (!inserted.length) return { status: 200, action: "duplicate" };
+  if (!inserted.length) {
+    // a redelivery of one that failed runs again; anything else is a duplicate
+    const retried = await deps.db
+      .update(inboundDeliveries)
+      .set({ status: "received", processedAt: null })
+      .where(and(eq(inboundDeliveries.deliveryId, delivery), sql`${inboundDeliveries.status} like 'failed%'`))
+      .returning();
+    if (!retried.length) return { status: 200, action: "duplicate" };
+  }
 
   let result: WebhookResult;
   try {
     result = await route(deps, event, payload);
   } catch (e) {
-    await deps.db.update(inboundDeliveries).set({ status: "failed", processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
+    // kept as failed with the reason; a redelivery from GitHub runs it again
+    const message = e instanceof Error ? e.message : String(e);
+    await deps.db
+      .update(inboundDeliveries)
+      .set({ status: `failed: ${message}`.slice(0, 500), processedAt: new Date() })
+      .where(eq(inboundDeliveries.deliveryId, delivery));
     throw e;
   }
   await deps.db.update(inboundDeliveries).set({ status: result.action, processedAt: new Date() }).where(eq(inboundDeliveries.deliveryId, delivery));
@@ -198,7 +211,7 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
       head_sha: s.headSha,
       status: "in_progress",
       external_id: runId,
-      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/r/${runId}` : undefined,
+      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
       output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
     });
     checkRunId = check.id;

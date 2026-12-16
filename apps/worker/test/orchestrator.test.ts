@@ -97,3 +97,28 @@ describe("phase 7: the full pipeline on the golden suite", () => {
   }, 120_000);
 });
 
+
+describe("a pull request that adds Silmas", () => {
+  it("runs the head without a baseline when the base has no config, and never fails the PR for it", async () => {
+    const { orgId, project } = await seedProject(db);
+    const { mkdtemp } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const emptyBase = await mkdtemp(join(tmpdir(), "silmas-nobase-"));
+    const reports: RunReport[] = [];
+    const handlers = createStageHandlers({
+      source: directorySource(GOLDEN_ROOT, emptyBase),
+      modelOverride: offline,
+      onReport: async (_run, r) => void reports.push(r),
+    });
+    const deps = { db, blobs: new MemoryBlobStore() };
+    const run = await createRun(deps, { orgId, projectId: project.id, trigger: "pull_request", kind: "pr", repeats: 1, prNumber: 8 });
+    const done = await executeRun(run.id, deps, handlers);
+    expect(done.status).toBe("completed");
+    expect(done.baselineRunId).toBeNull();
+    const all = await db.select().from(runs).where(eq(runs.projectId, project.id));
+    expect(all).toHaveLength(1); // no baseline run was attempted
+    expect(reports[0]!.check.summary).toMatch(/^No baseline yet/);
+    expect(reports[0]!.check.conclusion).not.toBe("failure");
+  });
+});

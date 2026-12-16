@@ -65,8 +65,10 @@ export class GitHubApp {
     });
     if (!res.ok) throw new GitHubError(res.status, path, (await res.text()).slice(0, 500));
     if (res.status === 204) return undefined as T;
+    // raw file contents come back labelled application/vnd.github.raw+json but are not JSON
     const ct = res.headers.get("content-type") ?? "";
-    return (ct.includes("json") ? await res.json() : await res.arrayBuffer()) as T;
+    const raw = accept.includes(".raw") || ct.includes(".raw");
+    return (!raw && ct.includes("json") ? await res.json() : await res.arrayBuffer()) as T;
   }
 
   /** Installation access token, cached until five minutes before it expires. */
@@ -130,6 +132,11 @@ export class InstallationClient {
       if (e instanceof GitHubError && e.status === 404) return null;
       throw e;
     }
+  }
+  /** The commit SHA a branch, tag or SHA points at. */
+  async commitSha(repo: string, ref: string): Promise<string> {
+    const c = await this.r<{ sha: string }>("GET", `/repos/${repo}/commits/${encodeURIComponent(ref)}`);
+    return c.sha;
   }
   tarball(repo: string, ref: string) {
     return this.r<ArrayBuffer>("GET", `/repos/${repo}/tarball/${encodeURIComponent(ref)}`, undefined, "application/vnd.github+json");

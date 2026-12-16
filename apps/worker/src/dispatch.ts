@@ -1,6 +1,6 @@
 import { and, eq, inArray, runs, type Db } from "@silmas/db";
 import { executeRun } from "./pipeline/execute";
-import { productionDeps, productionHandlers } from "./runtime";
+import { productionDeps, productionHandlers, runtimeHooks } from "./runtime";
 import { installGitHubIntegration } from "./github";
 
 /** Marks a run that never got going as failed, so it doesn't sit in "queued" forever. */
@@ -21,7 +21,24 @@ export async function executeQueuedRun(runId: string) {
     handlers = await productionHandlers(deps);
   } catch (e) {
     await failRunSetup(deps.db, runId, e);
+    await reportFailure(deps.db, runId);
     throw e;
   }
-  return executeRun(runId, deps, handlers);
+  try {
+    return await executeRun(runId, deps, handlers);
+  } catch (e) {
+    await reportFailure(deps.db, runId);
+    throw e;
+  }
+}
+
+/** Tell GitHub (and any other hook) that the run failed; reporting problems never hide the run's own error. */
+async function reportFailure(db: Db, runId: string) {
+  const run = await db.query.runs.findFirst({ where: eq(runs.id, runId) });
+  if (!run || run.status !== "failed" || !runtimeHooks.onFailed) return;
+  try {
+    await runtimeHooks.onFailed(run, run.error ?? "unknown error");
+  } catch (e) {
+    console.error(`could not report failed run ${runId}`, e);
+  }
 }

@@ -1,3 +1,5 @@
+import { access } from "node:fs/promises";
+import { join } from "node:path";
 import {
   loadProjectDir,
   newId,
@@ -186,9 +188,14 @@ async function ingest(ctx: Ctx, handlers: StageHandlers) {
   const key = configKey(config, profiles, version);
   let baselineRunId: string | null = null;
   let baseSnapshotId: string | null = null;
+  let noBaseline: string | undefined;
   if (ctx.run.kind === "pr") {
     let baseline = await findBaseline(ctx, key);
-    if (!baseline) {
+    // a pull request that adds Silmas has nothing to compare against: run the head on its own
+    if (!baseline && !(await hasConfig(ctx.services.source, ctx.run, "base"))) {
+      ctx.log?.("base has no Silmas config; running without a baseline", { runId: ctx.run.id });
+      noBaseline = "the base branch has no .silmas/silmas.yaml yet";
+    } else if (!baseline) {
       // no comparable baseline: build the base snapshot and run the full suite on it first
       const [b] = await ctx.db
         .insert(runs)
@@ -209,14 +216,26 @@ async function ingest(ctx: Ctx, handlers: StageHandlers) {
       baseline = (await ctx.db.query.runs.findFirst({ where: eq(runs.id, b!.id) }))!;
       if (baseline.summary?.configKey !== key) throw new Error("baseline was built with a different configuration");
     }
-    baselineRunId = baseline.id;
-    baseSnapshotId = baseline.headSnapshotId;
+    if (baseline) {
+      baselineRunId = baseline.id;
+      baseSnapshotId = baseline.headSnapshotId;
+    }
   }
   await ctx.db
     .update(runs)
-    .set({ suiteId: suite!.id, headSnapshotId: snapshotId, baseSnapshotId, baselineRunId, summary: { ...(ctx.run.summary ?? {}), configKey: key } })
+    .set({ suiteId: suite!.id, headSnapshotId: snapshotId, baseSnapshotId, baselineRunId, summary: { ...(ctx.run.summary ?? {}), configKey: key, ...(noBaseline ? { noBaseline } : {}) } })
     .where(eq(runs.id, ctx.run.id));
   return { snapshotId, manifestKey: snapshot.manifestKey, suiteVersion: version, configKey: key, baselineRunId, baseSnapshotId, tasks: project.tasks.length };
+}
+
+async function hasConfig(source: SourceProvider, run: RunRow, which: "head" | "base") {
+  try {
+    const { root } = await source.checkout(run, which);
+    await access(join(root, ".silmas/silmas.yaml"));
+    return true;
+  } catch {
+    return false;
+  }
 }
 
 /** A baseline built during a PR run checks out the PR's base instead of its head. */
@@ -510,7 +529,7 @@ async function report(ctx: Ctx) {
     repeats: run.repeats,
     reusedTasks: sel.reused,
     costUsd: run.costUsd,
-    reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/r/${run.id}` : undefined,
+    reportUrl: process.env.SILMAS_APP_URL ? `${process.env.SILMAS_APP_URL.replace(/\/$/, "")}/runs/${run.id}` : undefined,
     gatingDisabledReason: run.trigger === "pull_request" && providers.size < 2 ? "the GitHub App needs at least two profiles on different providers before it can fail a pull request (A6)." : undefined,
   });
   // Runs that could not observe the agents (missing keys, provider outages, broken sandbox) must never read
@@ -528,6 +547,11 @@ async function report(ctx: Ctx) {
     check.title = `Could not evaluate: ${envErrors.length}/${env.length} trials hit environment errors`;
     check.summary = `Silmas could not observe the agents for this change, so it reports nothing about the docs.\n\nMost common cause (${top[1]} trials): ${top[0]}`;
     check.annotations = [];
+  }
+  const noBaseline = (run.summary as { noBaseline?: string } | null)?.noBaseline;
+  if (noBaseline && !inconclusive) {
+    if (check.conclusion === "failure") check.conclusion = "neutral";
+    check.summary = `No baseline yet: ${noBaseline}. This run records how agents do with these docs; once it merges, later pull requests are compared with the default branch.\n\n${check.summary}`;
   }
   const conclusion = inconclusive ? "neutral" : run.kind === "baseline" ? "success" : check.conclusion;
   const summary = {

@@ -2,7 +2,7 @@ import Link from "next/link";
 import { notFound } from "next/navigation";
 import { appDeps } from "@/server/deps";
 import { projectPage, projectSecrets } from "@/server/dashboard";
-import { removeSecret } from "@/server/actions";
+import { removeSecret, startRun } from "@/server/actions";
 import { SecretForm } from "@/secrets-form";
 import { requireViewer } from "@/server/session";
 import { Badge, Shell, ago } from "@/components";
@@ -18,20 +18,40 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   const secrets = (await projectSecrets(appDeps().db, viewer, project.id)) ?? [];
   return (
     <Shell>
-      <h1>{project.slug}</h1>
-      <p className="sub">
-        <span className="mono">{project.repo ?? "no repository"}</span>
-        {baseline && (
-          <>
-            {" · "}baseline <Link href={`/runs/${baseline.id}`}>{baseline.ref?.slice(0, 12)}</Link> ({ago(baseline.finishedAt)})
-          </>
+      <div className="page-head">
+        <div>
+          <h1>{project.slug}</h1>
+          <p className="sub">
+            <span className="mono">{project.repo ?? "no repository"}</span>
+            {baseline && (
+              <>
+                {" · "}baseline <Link href={`/runs/${baseline.id}`}>{baseline.ref?.slice(0, 12)}</Link> ({ago(baseline.finishedAt)})
+              </>
+            )}
+          </p>
+        </div>
+        {project.repo && (
+          <form action={startRun}>
+            <input type="hidden" name="project" value={project.id} />
+            <button type="submit" className="primary">
+              Run on {project.defaultBranch}
+            </button>
+          </form>
         )}
-      </p>
+      </div>
 
       <h2>Runs</h2>
       <div className="panel">
         {runs.length === 0 ? (
-          <div className="empty">No runs yet.</div>
+          <div className="empty">
+            {project.repo ? (
+              <>
+                No runs yet. Use <b>Run on {project.defaultBranch}</b> to record a baseline, or open a pull request that changes the docs.
+              </>
+            ) : (
+              "No runs yet. Add a repository to this project to run it."
+            )}
+          </div>
         ) : (
           <table>
             <thead>
