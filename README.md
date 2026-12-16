@@ -27,6 +27,7 @@ tasks: 13 run, 7 reused from baseline
 - [Amendments for v1.1](docs/spec/amendments-v1.1.md): binding changes to v1.0. Where the two disagree, the
   amendments win.
 - [Golden suite evaluation](docs/golden-eval.md): the latest score against the seeded defects.
+- [Demo video](docs/submission/silmas-demo.mp4) and [submission document](docs/submission/Silmas-submission.pdf).
 
 ## How a run works
 
