@@ -15,10 +15,8 @@ export default async (req: Request) => {
   if (want.length !== got.length || !timingSafeEqual(want, got)) return new Response("forbidden", { status: 403 });
 
   const worker = await import("@silmas/worker");
-  const deps = await worker.productionDeps();
-  await worker.installGitHubIntegration(deps.db);
   try {
-    await worker.executeRun(runId, deps, await worker.productionHandlers(deps));
+    await worker.executeQueuedRun(runId);
   } catch (e) {
     console.error(`run ${runId} failed`, e);
   }
