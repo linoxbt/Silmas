@@ -264,3 +264,8 @@ button.quiet:hover { background: #dcd8cd; }
 .org-list button.org { width: 100%; display: flex; justify-content: space-between; background: none; border: 0; padding: 10px 0; font: inherit; color: var(--carbon); cursor: pointer; border-bottom: 1px dashed #00000020; }
 .org-list button.org span { font: 12px var(--mono); color: var(--ink-soft); }
 .org-list button.org.current { cursor: default; font-weight: 600; }
+
+.delivery-failed {
+  color: var(--fail);
+  word-break: break-word;
+}

@@ -1,4 +1,4 @@
-import { desc, eq, apiTokens, orgs, projects } from "@silmas/db";
+import { desc, eq, apiTokens, inboundDeliveries, orgs, projects } from "@silmas/db";
 import { installUrl, orgsForUser } from "@silmas/github";
 import { Shell, ago } from "@/components";
 import { revokeToken, switchOrg } from "@/server/actions";
@@ -32,6 +32,11 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
     db.select({ id: projects.id, slug: projects.slug }).from(projects).where(eq(projects.orgId, viewer.orgId)),
     viewer.userId ? orgsForUser(db, viewer.userId) : [],
   ]);
+  // webhook deliveries belong to the App, so only owners of the org that registered it see them
+  const appOwner = admin && !!cfg && cfg.registeredByOrgId === viewer.orgId;
+  const deliveries = appOwner
+    ? await db.select().from(inboundDeliveries).where(eq(inboundDeliveries.source, "github")).orderBy(desc(inboundDeliveries.receivedAt)).limit(10)
+    : [];
   const notice = q.registered ? MESSAGES.registered : q.error ? (MESSAGES[q.error] ?? "Something went wrong.") : null;
   const install = cfg ? installUrl(cfg) : undefined;
 
@@ -53,6 +58,36 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
               <a className="button-link" href={install}>
                 Install on repositories
               </a>
+            )}
+            {appOwner && (
+              <>
+                <h3>Recent deliveries from GitHub</h3>
+                {deliveries.length === 0 ? (
+                  <p className="hint">None yet. GitHub sends one when the App is installed and when a pull request opens or changes.</p>
+                ) : (
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Event</th>
+                        <th>Result</th>
+                        <th>Received</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {deliveries.map((d) => (
+                        <tr key={d.deliveryId}>
+                          <td className="mono">
+                            {d.event}
+                            {d.action ? `.${d.action}` : ""}
+                          </td>
+                          <td className={d.status.startsWith("failed") ? "mono delivery-failed" : "mono"}>{d.status.replace(/_/g, " ")}</td>
+                          <td>{ago(d.receivedAt)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                )}
+              </>
             )}
           </div>
         ) : admin ? (
