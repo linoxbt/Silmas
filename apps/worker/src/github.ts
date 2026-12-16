@@ -81,6 +81,28 @@ export async function reportToGitHub(app: GitHubApp, db: Db, run: RunRow, report
   return { posted: true, batches, suggestions };
 }
 
+/** Close the check run of a run that failed, as neutral, with the error, so it never stays "in progress". */
+export async function reportFailureToGitHub(app: GitHubApp, run: RunRow, message: string, appUrl?: string) {
+  const gh = ctxOf(run);
+  if (!gh?.checkRunId) return { posted: false };
+  const client = await app.installation(gh.installationId);
+  const url = appUrl ? `${appUrl.replace(/\/$/, "")}/runs/${run.id}` : undefined;
+  await completeCheckRun(
+    client,
+    gh.repo,
+    gh.checkRunId,
+    {
+      conclusion: "neutral",
+      title: "Silmas could not finish this run",
+      summary: `The run stopped before it could test the docs, so it reports nothing about this change.\n\n\`\`\`\n${message.slice(0, 2000)}\n\`\`\`${url ? `\n\n[Open the run](${url})` : ""}`,
+      text: "",
+      annotations: [],
+    },
+    url,
+  );
+  return { posted: true };
+}
+
 let installed: Promise<boolean> | undefined;
 
 function kmsOrUndefined(): Kms | undefined {
@@ -106,6 +128,11 @@ export function installGitHubIntegration(db: Db, env = process.env, kms: Kms | u
     runtimeHooks.onReport = async (run, report) => {
       await prev?.(run, report);
       await reportToGitHub(app, db, run, report, env.SILMAS_APP_URL);
+    };
+    const prevFailed = runtimeHooks.onFailed;
+    runtimeHooks.onFailed = async (run, message) => {
+      await prevFailed?.(run, message);
+      await reportFailureToGitHub(app, run, message, env.SILMAS_APP_URL);
     };
     return true;
   })().catch((e: unknown) => {

@@ -26,3 +26,29 @@ describe("runs that cannot start", () => {
     expect(row.error).toBeNull();
   });
 });
+
+describe("failed runs on GitHub", () => {
+  it("closes the check run as neutral with the error", async () => {
+    const { reportFailureToGitHub } = await import("../src/github");
+    const updates: { repo: string; id: number; body: any }[] = [];
+    const app = {
+      installation: async () => ({ updateCheckRun: async (repo: string, id: number, body: unknown) => void updates.push({ repo, id, body }) }),
+    } as never;
+    const run = {
+      id: "run_x",
+      summary: { github: { installationId: 1, repo: "acme/api", checkRunId: 42, headSha: "abc" } },
+    } as never;
+    const r = await reportFailureToGitHub(app, run, "ingest: ENOENT", "https://trysilmas.tech/");
+    expect(r.posted).toBe(true);
+    expect(updates[0]!.id).toBe(42);
+    expect(updates[0]!.body.status).toBe("completed");
+    expect(updates[0]!.body.conclusion).toBe("neutral");
+    expect(updates[0]!.body.details_url).toBe("https://trysilmas.tech/runs/run_x");
+    expect(updates[0]!.body.output.summary).toContain("ingest: ENOENT");
+  });
+
+  it("does nothing for runs without a check", async () => {
+    const { reportFailureToGitHub } = await import("../src/github");
+    expect((await reportFailureToGitHub({} as never, { id: "r", summary: {} } as never, "x")).posted).toBe(false);
+  });
+});

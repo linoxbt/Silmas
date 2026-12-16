@@ -23,6 +23,8 @@ export async function productionDeps(): Promise<PipelineDeps> {
 export const runtimeHooks: {
   source?: SourceProvider;
   onReport?: RunServices["onReport"];
+  /** called once when a run fails, so GitHub never shows a check stuck on "in progress" */
+  onFailed?: (run: import("./pipeline/context").RunRow, message: string) => Promise<void>;
 } = {};
 
 function kmsFromEnv(): Kms | undefined {
