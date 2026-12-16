@@ -22,7 +22,7 @@ inputs:
   api-url:
     description: Silmas API origin
     required: false
-    default: https://app.silmas.dev
+    default: https://trysilmas.tech
 outputs:
   run-id: { description: Silmas run id }
   conclusion: { description: "success | failure | neutral" }

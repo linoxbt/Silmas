@@ -43,10 +43,8 @@ async function enqueueRun(runId: string) {
     return;
   }
   const worker = await import("@silmas/worker");
-  const deps = await worker.productionDeps();
-  await worker.installGitHubIntegration(deps.db);
   void worker
-    .executeRun(runId, deps, await worker.productionHandlers(deps))
+    .executeQueuedRun(runId)
     .catch((e: unknown) => console.error(`run ${runId} failed`, e));
 }
 

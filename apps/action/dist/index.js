@@ -64,7 +64,7 @@ async function runAction(a) {
   const project = input(env, "project");
   const token = input(env, "token");
   const failOn = input(env, "fail-on") || "regression";
-  const apiUrl = (input(env, "api-url") || "https://app.silmas.dev").replace(/\/$/, "");
+  const apiUrl = (input(env, "api-url") || "https://trysilmas.tech").replace(/\/$/, "");
   if (!project || !token) {
     log("::error::inputs `project` and `token` are required");
     return 2;
