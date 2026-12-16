@@ -65,8 +65,10 @@ export class GitHubApp {
     });
     if (!res.ok) throw new GitHubError(res.status, path, (await res.text()).slice(0, 500));
     if (res.status === 204) return undefined as T;
+    // raw file contents come back labelled application/vnd.github.raw+json but are not JSON
     const ct = res.headers.get("content-type") ?? "";
-    return (ct.includes("json") ? await res.json() : await res.arrayBuffer()) as T;
+    const raw = accept.includes(".raw") || ct.includes(".raw");
+    return (!raw && ct.includes("json") ? await res.json() : await res.arrayBuffer()) as T;
   }
 
   /** Installation access token, cached until five minutes before it expires. */

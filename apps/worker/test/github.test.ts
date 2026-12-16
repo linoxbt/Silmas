@@ -52,7 +52,7 @@ describe("phase 8: GitHub App", () => {
       if (u.pathname === `/app/installations/${INST}/access_tokens`) return ok({ token: "ghs_test", expires_at: new Date(Date.now() + 3600e3).toISOString() }, 201);
       if (u.pathname.startsWith("/repos/acme/golden/contents/")) {
         const p = decodeURIComponent(u.pathname.replace("/repos/acme/golden/contents/", ""));
-        return new Response(new Uint8Array(readFileSync(join(head, p))), { headers: { "content-type": "application/vnd.github.raw" } });
+        return new Response(new Uint8Array(readFileSync(join(head, p))), { headers: { "content-type": "application/vnd.github.raw+json; charset=utf-8" } });
       }
       if (u.pathname === "/repos/acme/golden/pulls/9/files") return ok([{ filename: "docs/guides/customers.md", status: "modified" }]);
       if (u.pathname === "/repos/acme/golden/check-runs" && method === "POST") return ok({ id: 555 }, 201);
