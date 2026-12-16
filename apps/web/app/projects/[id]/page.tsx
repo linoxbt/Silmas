@@ -22,12 +22,12 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
         <div>
           <h1>{project.slug}</h1>
           <p className="sub">
-        <span className="mono">{project.repo ?? "no repository"}</span>
-        {baseline && (
-          <>
-            {" · "}baseline <Link href={`/runs/${baseline.id}`}>{baseline.ref?.slice(0, 12)}</Link> ({ago(baseline.finishedAt)})
-          </>
-        )}
+            <span className="mono">{project.repo ?? "no repository"}</span>
+            {baseline && (
+              <>
+                {" · "}baseline <Link href={`/runs/${baseline.id}`}>{baseline.ref?.slice(0, 12)}</Link> ({ago(baseline.finishedAt)})
+              </>
+            )}
           </p>
         </div>
         {project.repo && (
@@ -43,7 +43,15 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
       <h2>Runs</h2>
       <div className="panel">
         {runs.length === 0 ? (
-          <div className="empty">No runs yet. {project.repo ? <>Use <b>Run on {project.defaultBranch}</b> to record a baseline, or open a pull request that changes the docs.</> : "Add a repository to this project to run it."}</div>
+          <div className="empty">
+            {project.repo ? (
+              <>
+                No runs yet. Use <b>Run on {project.defaultBranch}</b> to record a baseline, or open a pull request that changes the docs.
+              </>
+            ) : (
+              "No runs yet. Add a repository to this project to run it."
+            )}
+          </div>
         ) : (
           <table>
             <thead>
