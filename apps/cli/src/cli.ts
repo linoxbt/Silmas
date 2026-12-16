@@ -228,7 +228,7 @@ async function runLocalCmd(args: string[], io: CliIo) {
 
 
 function api(io: CliIo) {
-  const url = (io.env.SILMAS_API_URL ?? "https://app.silmas.dev").replace(/\/$/, "");
+  const url = (io.env.SILMAS_API_URL ?? "https://trysilmas.tech").replace(/\/$/, "");
   const token = io.env.SILMAS_TOKEN;
   if (!token) throw new UsageError("SILMAS_TOKEN is not set");
   const f = io.fetchFn ?? fetch;
@@ -302,7 +302,7 @@ async function runRemote(args: string[], io: CliIo) {
 
 function open(args: string[], io: CliIo) {
   if (!args[0]) throw new UsageError("usage: silmas open <run-id>");
-  const url = `${(io.env.SILMAS_API_URL ?? "https://app.silmas.dev").replace(/\/$/, "")}/runs/${args[0]}`;
+  const url = `${(io.env.SILMAS_API_URL ?? "https://trysilmas.tech").replace(/\/$/, "")}/runs/${args[0]}`;
   io.out(url);
   return 0;
 }
