@@ -11,6 +11,7 @@
     "bootstrap": "tsx scripts/bootstrap.ts"
   },
   "dependencies": {
+    "@netlify/blobs": "^11.1.13",
     "@silmas/analysis": "workspace:*",
     "@silmas/core": "workspace:*",
     "@silmas/db": "workspace:*",

@@ -110,6 +110,36 @@ pnpm --filter @silmas/web start
 Sign in at `/login` with the token from `pnpm bootstrap`. Without `TRIGGER_SECRET_KEY`, runs execute inside the web
 process; with it, they are queued on Trigger.dev (`apps/worker/src/trigger`).
 
+### Deploy on Netlify
+
+`netlify.toml` builds `apps/web` with the Next.js runtime. On Netlify:
+
+- **Database:** any Postgres 16+ with the pgvector extension (Neon, Supabase, RDS and others), given as
+  `DATABASE_URL` with the Builds and Functions scopes. Each build applies pending migrations to it first.
+- **Storage:** snapshots, transcripts and traffic go to Netlify Blobs (store `silmas`).
+- **Runs:** queued runs go to the `execute-run-background` function, which has up to 15 minutes per run. Requests to
+  it are signed with `SILMAS_URL_SIGNING_KEY`.
+
+Set these in the Netlify UI (Project configuration > Environment variables), then redeploy. Mark them as secret and limit their scopes where your plan allows (the Free plan does not):
+
+| Variable | Purpose |
+| --- | --- |
+| `DATABASE_URL` | Postgres connection string. Without it the landing page works but the dashboard and API do not. |
+| `SILMAS_MASTER_KEY` | Encrypts stored secrets. Any long random string; keep it stable. |
+| `SILMAS_URL_SIGNING_KEY` | Signs blob download links and background-run requests. |
+| `SILMAS_BOOTSTRAP_SECRET` | Allows the one-time bootstrap below. Delete it afterwards. |
+| `SILMAS_APP_URL` | The site's URL, for links in check runs and webhooks. |
+| Model keys | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, as `silmas.yml` needs. |
+| GitHub App | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`. Hosted runs read repository files through the app. |
+
+`pnpm bootstrap` cannot reach a hosted database, so create the first organization and token over HTTP instead:
+
+```bash
+curl -X POST "$SILMAS_APP_URL/api/bootstrap" -H "authorization: Bearer $SILMAS_BOOTSTRAP_SECRET" -H "content-type: application/json" -d '{"org":"My organization"}'
+```
+
+It answers once, while no organization exists. Sign in at `/login` with the returned token.
+
 ### Add Silmas to an API repository
 
 ```bash

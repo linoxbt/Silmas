@@ -66,9 +66,9 @@ export default function Landing() {
           </Link>
           <a href="#ledger">Example run</a>
           <a href="#pipeline">How it works</a>
-          <a href="#cli">CLI</a>
-          <Link href="/projects" className="dock-cta">
-            Open dashboard
+          <a href="#setup">Set up</a>
+          <Link href="/login" className="dock-cta">
+            Sign in
           </Link>
         </nav>
         <div className="ticker" aria-hidden="true">
@@ -90,11 +90,11 @@ export default function Landing() {
             any drop in pass rate is traced back to the sentence that caused it.
           </p>
           <div className="hero-actions">
-            <Link href="/projects" className="btn btn-dark">
-              Open dashboard
-            </Link>
-            <a href="#cli" className="btn btn-quiet">
-              Run it locally
+            <a href="#setup" className="btn btn-dark">
+              Add it to a repository
+            </a>
+            <a href="#ledger" className="btn btn-quiet">
+              See an example run
             </a>
           </div>
           <a href="#ledger" className="dive-hint">
@@ -104,6 +104,7 @@ export default function Landing() {
         </div>
         <div className="hero-art">
           <RequestSpiral />
+          <CheckPanel />
         </div>
       </section>
 
@@ -174,13 +175,22 @@ export default function Landing() {
         </article>
       </section>
 
-      <section className="dark cli" id="cli">
+      <section className="dark cli" id="setup">
         <div className="cli-copy">
-          <h2>Run it before you push.</h2>
+          <h2>Run it before you push, and on every pull request.</h2>
           <p>
-            The same pipeline runs from the command line against your working tree, or as a GitHub Action on every pull request. It exits non-zero when a
-            regression would block the merge.
+            <code>silmas init</code> writes <code>.silmas/silmas.yaml</code> and suggests tasks from your docs. The same pipeline then runs from the command line
+            against your working tree, or as a GitHub Action on each pull request, and exits non-zero when a regression would block the merge.
           </p>
+          <pre className="terminal workflow" aria-label="GitHub Actions workflow step">
+            <code>
+              <span className="dim"># .github/workflows/docs.yml{"\n"}</span>
+              - uses: linoxbt/silmas/apps/action@main{"\n"}
+              {"  "}with:{"\n"}
+              {"    "}project: <span className="dim">prj_…</span>{"\n"}
+              {"    "}token: {"${{ secrets.SILMAS_TOKEN }}"}
+            </code>
+          </pre>
         </div>
         <pre className="terminal" aria-label="Example terminal session">
           <code>
@@ -212,6 +222,42 @@ export default function Landing() {
         </nav>
       </footer>
     </div>
+  );
+}
+
+/** What Silmas leaves on the pull request: the check and its annotation, from run 218 below. */
+function CheckPanel() {
+  return (
+    <aside className="check-panel" aria-label="Example check on a docs pull request">
+      <header>
+        <span className="pr-title">Point refunds at the charge endpoint</span>
+        <span className="pr-meta">Pull request 41 · 1 file changed</span>
+      </header>
+      <div className="check-row">
+        <span className="check-icon" aria-hidden="true">
+          ✕
+        </span>
+        <span>
+          <strong>Silmas</strong> found 3 regressions on both models
+        </span>
+        <a href="#ledger">Details</a>
+      </div>
+      <div className="annotation">
+        <span className="where">docs/guides/refunds.md, line 7</span>
+        <p>
+          <mark>Create a refund with POST /v1/charges/{"{charge_id}"}/refund</mark>
+        </p>
+        <p className="why">
+          The agents followed this sentence to a path your OpenAPI spec doesn&apos;t have. refund-charge fell from 20/20 to 2/10.
+        </p>
+      </div>
+      <div className="check-row quiet">
+        <span className="check-icon ok" aria-hidden="true">
+          ✓
+        </span>
+        <span>13 unaffected tasks reused from the last good run</span>
+      </div>
+    </aside>
   );
 }
 

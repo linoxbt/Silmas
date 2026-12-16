@@ -1,4 +1,4 @@
-import { FsBlobStore, LocalKms, type Kms } from "@silmas/core";
+import { createBlobStore, LocalKms, type Kms } from "@silmas/core";
 import { createDb } from "@silmas/db";
 import { AiSdkEmbedder, HashingEmbedder, type Embedder } from "@silmas/ingest";
 import { AiSdkExplainer, HeuristicExplainer, type Explainer } from "@silmas/analysis";
@@ -13,7 +13,7 @@ let deps: PipelineDeps | undefined;
 export async function productionDeps(): Promise<PipelineDeps> {
   deps ??= {
     db: createDb(),
-    blobs: new FsBlobStore(process.env.BLOB_DIR ?? ".silmas-data/blobs"),
+    blobs: createBlobStore(),
     log: (msg, data) => console.log(msg, data ?? {}),
   };
   return deps;

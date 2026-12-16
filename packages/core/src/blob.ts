@@ -58,3 +58,41 @@ export class MemoryBlobStore implements BlobStore {
     return this.data.has(key);
   }
 }
+
+/** Netlify Blobs (used when the app runs on Netlify). Loaded lazily so other runtimes never import it. */
+export class NetlifyBlobStore implements BlobStore {
+  private store?: Promise<{
+    set(key: string, body: string | Blob): Promise<unknown>;
+    get(key: string, opts: { type: "text" }): Promise<string | null>;
+    getMetadata(key: string): Promise<unknown>;
+  }>;
+  constructor(private name = "silmas") {}
+  // opened on first use, so a store built outside Netlify only fails when it is actually used
+  private open(key: string) {
+    if (key.includes("..")) return Promise.reject(new Error(`invalid blob key ${key}`));
+    this.store ??= import("@netlify/blobs").then((m) => m.getStore({ name: this.name, consistency: "strong" }) as never);
+    return this.store;
+  }
+  async put(key: string, body: string | Uint8Array) {
+    await (await this.open(key)).set(key, typeof body === "string" ? body : new Blob([new Uint8Array(body)]));
+  }
+  async get(key: string) {
+    return (await this.open(key)).get(key, { type: "text" });
+  }
+  async has(key: string) {
+    return (await (await this.open(key)).getMetadata(key)) != null;
+  }
+}
+
+/** True inside a Netlify build, function or server handler. */
+export const onNetlify = (env = process.env) =>
+  Boolean(env.NETLIFY || env.NETLIFY_BLOBS_CONTEXT || (globalThis as { Netlify?: unknown }).Netlify);
+
+/**
+ * The deployment's blob store: SILMAS_BLOB_BACKEND picks one explicitly (fs or netlify); otherwise
+ * Netlify Blobs on Netlify and the local filesystem (BLOB_DIR) everywhere else.
+ */
+export function createBlobStore(env = process.env): BlobStore {
+  const backend = env.SILMAS_BLOB_BACKEND ?? (env.BLOB_DIR ? "fs" : onNetlify(env) ? "netlify" : "fs");
+  return backend === "netlify" ? new NetlifyBlobStore(env.SILMAS_BLOB_STORE ?? "silmas") : new FsBlobStore(env.BLOB_DIR ?? ".silmas-data/blobs");
+}

@@ -1,11 +1,13 @@
 import { randomBytes } from "node:crypto";
-import { FsBlobStore, LocalKms, type Kms } from "@silmas/core";
+import { createBlobStore, LocalKms, onNetlify, type Kms } from "@silmas/core";
 import { createDb, type Db } from "@silmas/db";
 import { createApi, type ApiDeps } from "./api";
+import { runDispatchSignature } from "./dispatch";
 
 /**
  * Process-wide dependencies for the Next.js app (spec 14). Runs are queued on Trigger.dev when
- * TRIGGER_SECRET_KEY is set; otherwise they execute in this process (self-hosted / local dev).
+ * TRIGGER_SECRET_KEY is set, handed to the execute-run background function on Netlify, and
+ * otherwise executed in this process (self-hosted / local dev).
  */
 export interface AppDeps extends ApiDeps {
   db: Db;
@@ -21,10 +23,23 @@ function kms(): Kms | undefined {
   }
 }
 
+
+const baseUrl = () => process.env.SILMAS_APP_URL ?? process.env.URL ?? "http://localhost:3000";
+
 async function enqueueRun(runId: string) {
   if (process.env.TRIGGER_SECRET_KEY) {
     const { tasks } = await import("@trigger.dev/sdk");
     await tasks.trigger("execute-run", { runId });
+    return;
+  }
+  if (onNetlify() && process.env.SILMAS_URL_SIGNING_KEY) {
+    // background functions answer 202 at once and keep running for up to 15 minutes
+    const res = await fetch(`${baseUrl()}/.netlify/functions/execute-run-background`, {
+      method: "POST",
+      headers: { "content-type": "application/json" },
+      body: JSON.stringify({ runId, sig: runDispatchSignature(process.env.SILMAS_URL_SIGNING_KEY, runId) }),
+    });
+    if (!res.ok) throw new Error(`could not start run ${runId}: background function answered ${res.status}`);
     return;
   }
   const worker = await import("@silmas/worker");
@@ -38,11 +53,11 @@ async function enqueueRun(runId: string) {
 export function appDeps(): AppDeps {
   g.__silmas ??= {
     db: createDb(),
-    blobs: new FsBlobStore(process.env.BLOB_DIR ?? ".silmas-data/blobs"),
+    blobs: createBlobStore(),
     kms: kms(),
     enqueueRun,
     urlSigningKey: process.env.SILMAS_URL_SIGNING_KEY ?? randomBytes(32).toString("hex"),
-    baseUrl: process.env.SILMAS_APP_URL ?? "http://localhost:3000",
+    baseUrl: baseUrl(),
   };
   return g.__silmas;
 }
