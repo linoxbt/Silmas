@@ -407,3 +407,39 @@ export const webhookAttempts = pgTable("webhook_attempts", {
   sentAt: ts("sent_at").notNull().defaultNow(),
   nextRetryAt: ts("next_retry_at"),
 });
+
+// ---------- GitHub App registration and sign-in ----------
+/**
+ * The GitHub App this deployment runs as, when it was registered from the dashboard (manifest flow)
+ * rather than configured through GITHUB_APP_* variables. One row, id "default". The private key,
+ * webhook secret and OAuth client secret are sealed with the KMS (envelope encryption).
+ */
+export const githubAppConfig = pgTable("github_app_config", {
+  id: text("id").primaryKey(),
+  appId: text("app_id").notNull(),
+  slug: text("slug").notNull(),
+  name: text("name").notNull(),
+  clientId: text("client_id").notNull(),
+  htmlUrl: text("html_url").notNull(),
+  ownerLogin: text("owner_login").notNull(),
+  ownerGithubId: bigint("owner_github_id", { mode: "number" }).notNull(),
+  /** The org whose member registered the app; the app owner joins it on first GitHub sign-in. */
+  registeredByOrgId: text("registered_by_org_id").references(() => orgs.id, { onDelete: "set null" }),
+  secretsCiphertext: text("secrets_ciphertext").notNull(),
+  secretsDekWrapped: text("secrets_dek_wrapped").notNull(),
+  createdAt: created(),
+});
+
+/** Dashboard sign-in sessions (GitHub OAuth). The cookie holds the plaintext; only its hash is stored. */
+export const sessions = pgTable(
+  "sessions",
+  {
+    id: text("id").primaryKey(),
+    hash: text("hash").notNull().unique(),
+    userId: text("user_id").notNull().references(() => users.id, { onDelete: "cascade" }),
+    orgId: orgId(),
+    expiresAt: ts("expires_at").notNull(),
+    createdAt: created(),
+  },
+  (t) => [index("sessions_user").on(t.userId)],
+);

@@ -16,7 +16,7 @@ export default async function ProjectsPage() {
       <div className="panel">
         {rows.length === 0 ? (
           <div className="empty">
-            No projects yet. Install the GitHub App on a repository with <code>.silmas/silmas.yaml</code>, or <code>POST /v1/projects</code>.
+            No projects yet. Add <code>.silmas/silmas.yaml</code> to a repository and install the GitHub App on it from <Link href="/settings">Settings</Link>, or create one with <code>POST /v1/projects</code>.
           </div>
         ) : (
           <table>

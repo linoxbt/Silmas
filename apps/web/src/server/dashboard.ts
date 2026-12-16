@@ -1,5 +1,6 @@
 import { docsHeatmap } from "@silmas/analysis";
 import { hashToken, newId, sealSecret, type Kms } from "@silmas/core";
+import { SESSION_PREFIX, sessionForToken } from "@silmas/github";
 import {
   and,
   apiTokens,
@@ -23,10 +24,18 @@ import {
 export interface Viewer {
   orgId: string;
   projectId: string | null;
+  /** set for people signed in with GitHub; API-token sessions have no user */
+  userId?: string;
+  role?: string;
 }
 
+/** The cookie holds either a GitHub sign-in session (sls_…) or an org API token (slm_…). */
 export async function viewerForToken(db: Db, token: string | undefined): Promise<Viewer | null> {
   if (!token) return null;
+  if (token.startsWith(SESSION_PREFIX)) {
+    const s = await sessionForToken(db, token);
+    return s ? { orgId: s.orgId, projectId: null, userId: s.userId, role: s.role } : null;
+  }
   const row = await db.query.apiTokens.findFirst({ where: eq(apiTokens.hash, hashToken(token)) });
   return row ? { orgId: row.orgId, projectId: row.projectId } : null;
 }

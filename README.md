@@ -130,7 +130,7 @@ Set these in the Netlify UI (Project configuration > Environment variables), the
 | `SILMAS_BOOTSTRAP_SECRET` | Allows the one-time bootstrap below. Delete it afterwards. |
 | `SILMAS_APP_URL` | The site's URL, for links in check runs and webhooks. |
 | Model keys | `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GEMINI_API_KEY`, as `silmas.yml` needs. |
-| GitHub App | `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`. Hosted runs read repository files through the app. |
+| GitHub App | Optional: `GITHUB_APP_ID`, `GITHUB_APP_PRIVATE_KEY`, `GITHUB_WEBHOOK_SECRET`, `GITHUB_CLIENT_ID`, `GITHUB_CLIENT_SECRET`. Leave them unset to register the App from Settings instead (below). |
 
 `pnpm bootstrap` cannot reach a hosted database, so create the first organization and token over HTTP instead:
 
@@ -139,6 +139,21 @@ curl -X POST "$SILMAS_APP_URL/api/bootstrap" -H "authorization: Bearer $SILMAS_B
 ```
 
 It answers once, while no organization exists. Sign in at `/login` with the returned token.
+
+### Register the GitHub App and turn on GitHub sign-in
+
+Signed in with that token, open **Settings** and choose **Register on GitHub**. GitHub shows the App it is about to
+create (name, permissions, webhook and callback URLs, all pointing at `SILMAS_APP_URL`); click **Create GitHub App**.
+GitHub hands the App's private key, webhook secret and OAuth client secret back to Silmas, which stores them encrypted
+with `SILMAS_MASTER_KEY`. Variables set in the environment take precedence over the stored App.
+
+From then on:
+
+- **Continue with GitHub** on `/login` signs people in. Each person joins the organizations whose repositories have the
+  App installed (GitHub decides who can see an installation); someone with none gets a personal organization.
+- **Install on repositories** in Settings adds the App to repositories. The App owner's own installation joins the
+  organization that registered it.
+- Owners create API tokens for the CLI and the Action in Settings. Tokens are shown once.
 
 ### Add Silmas to an API repository
 
@@ -191,5 +206,5 @@ Tests need Postgres (`DATABASE_URL`, database `silmas_test` for the API and pipe
 
 - Hosted sandboxes for Code mode (Vercel Sandbox / E2B): programs currently run as local child processes with a
   scrubbed environment and the recorder as proxy, which is not a network-level isolation boundary.
-- S3-compatible blob storage (`BLOB_DIR` on disk only), GitHub OAuth sign-in for the dashboard (token sign-in only),
-  billing, Sentry/PostHog/Resend.
+- S3-compatible blob storage (`BLOB_DIR` on disk only), billing, Sentry/PostHog/Resend.
+- Inviting people who are not on a GitHub installation, and removing members from the dashboard.

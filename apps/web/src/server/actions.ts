@@ -6,16 +6,23 @@ import { revalidatePath } from "next/cache";
 import { appDeps } from "./deps";
 import { deleteSecret, putSecret, recordFeedback, viewerForToken } from "./dashboard";
 import { requireViewer, SESSION_COOKIE } from "./session";
+import { deleteSession, SESSION_PREFIX, switchSessionOrg } from "@silmas/github";
+import { and, apiTokens, eq, projects } from "@silmas/db";
+import { issueApiToken } from "./api";
+import { canAdmin } from "./github";
 
 export async function login(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
   const token = String(form.get("token") ?? "").trim();
-  if (!(await viewerForToken(appDeps().db, token))) return { error: "That token is not valid." };
+  if (token.startsWith(SESSION_PREFIX) || !(await viewerForToken(appDeps().db, token))) return { error: "That token is not valid." };
   (await cookies()).set(SESSION_COOKIE, token, { httpOnly: true, sameSite: "lax", secure: process.env.NODE_ENV === "production", path: "/", maxAge: 60 * 60 * 24 * 14 });
   redirect("/projects");
 }
 
 export async function logout() {
-  (await cookies()).delete(SESSION_COOKIE);
+  const jar = await cookies();
+  const token = jar.get(SESSION_COOKIE)?.value;
+  if (token?.startsWith(SESSION_PREFIX)) await deleteSession(appDeps().db, token);
+  jar.delete(SESSION_COOKIE);
   redirect("/login");
 }
 
@@ -43,4 +50,30 @@ export async function removeSecret(form: FormData) {
   const viewer = await requireViewer();
   await deleteSecret(appDeps().db, viewer, String(form.get("project") ?? ""), String(form.get("name") ?? ""));
   revalidatePath(`/projects/${String(form.get("slug") ?? "")}`);
+}
+
+export async function createToken(_prev: { error?: string; token?: string; name?: string } | undefined, form: FormData): Promise<{ error?: string; token?: string; name?: string }> {
+  const viewer = await requireViewer();
+  if (!canAdmin(viewer)) return { error: "Only organization owners can create tokens." };
+  const db = appDeps().db;
+  const name = String(form.get("name") ?? "").trim().slice(0, 60) || "token";
+  const projectId = String(form.get("project") ?? "") || undefined;
+  if (projectId && !(await db.query.projects.findFirst({ where: and(eq(projects.id, projectId), eq(projects.orgId, viewer.orgId)) })))
+    return { error: "That project is not in this organization." };
+  const token = await issueApiToken(db, viewer.orgId, { projectId, name });
+  revalidatePath("/settings");
+  return { token, name };
+}
+
+export async function revokeToken(form: FormData) {
+  const viewer = await requireViewer();
+  if (!canAdmin(viewer)) return;
+  await appDeps().db.delete(apiTokens).where(and(eq(apiTokens.id, String(form.get("id") ?? "")), eq(apiTokens.orgId, viewer.orgId)));
+  revalidatePath("/settings");
+}
+
+export async function switchOrg(form: FormData) {
+  const token = (await cookies()).get(SESSION_COOKIE)?.value;
+  if (token) await switchSessionOrg(appDeps().db, token, String(form.get("org") ?? ""));
+  redirect("/projects");
 }

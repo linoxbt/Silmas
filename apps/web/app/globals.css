@@ -211,10 +211,7 @@ pre.transcript { white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5
 .entry:first-child { border-top: 0; }
 .entry .role { font: 11.5px var(--mono); color: var(--ink-soft); }
 .entry pre { white-space: pre-wrap; word-break: break-word; margin: 4px 0 0; font: 12.5px/1.5 var(--mono); }
-form.login { max-width: 440px; margin: 0 auto; padding: 32px; }
 .login-page { min-height: 100svh; display: grid; place-items: center; padding: 24px; }
-form.login h1 { font-size: 30px; margin-bottom: 10px; }
-form.login input { width: 100%; height: 42px; padding: 0 12px; font: 13px var(--mono); border: 0; border-radius: 6px; background: var(--paper-2); color: var(--carbon); margin: 6px 0 14px; }
 button.primary { background: var(--carbon); color: var(--paper); border: 0; border-radius: 6px; height: 36px; padding: 0 14px; font: 500 12.5px var(--mono); cursor: pointer; }
 button.primary:hover { background: #000; }
 button.primary:disabled { opacity: 0.6; cursor: progress; }
@@ -234,3 +231,36 @@ button.primary:disabled { opacity: 0.6; cursor: progress; }
   .finding-card { padding: 22px 20px 26px; }
   .finding-card header { flex-wrap: wrap; gap: 4px 12px; }
 }
+
+/* ---------- sign-in and settings ---------- */
+.login { max-width: 440px; margin: 0 auto; padding: 32px; width: 100%; }
+.login h1 { font-size: 30px; margin-bottom: 10px; }
+.github-button { display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; border-radius: 6px; background: var(--carbon); color: var(--paper); text-decoration: none; font: 500 14px var(--sans); margin: 8px 0 18px; }
+.github-button:hover { background: #000; }
+.github-button:focus-visible, .button-link:focus-visible { outline: 2px solid var(--carbon); outline-offset: 2px; }
+.token-login { border-top: 1px dashed #00000026; padding-top: 14px; }
+.token-login summary { cursor: pointer; font: 500 12.5px var(--mono); color: var(--ink-soft); }
+.token-login form { margin-top: 12px; }
+.token-login input { width: 100%; height: 40px; padding: 0 12px; font: 13px var(--mono); border: 0; border-radius: 6px; background: var(--paper-2); color: var(--carbon); margin: 6px 0 12px; }
+button.quiet { background: var(--paper-2); color: var(--carbon); border: 0; border-radius: 6px; height: 36px; padding: 0 14px; font: 500 12.5px var(--mono); cursor: pointer; }
+button.quiet:hover { background: #dcd8cd; }
+.hint { color: var(--ink-soft); font-size: 13px; margin: 0 0 8px; }
+.notice { padding: 10px 14px; border-radius: 6px; background: var(--paper-2); margin: 0 0 22px; }
+.notice.error { background: color-mix(in srgb, var(--fail) 10%, var(--paper)); }
+.settings-block { margin: 0 0 36px; }
+.settings-block h2 { font-size: 20px; margin: 0 0 10px; }
+.settings-panel { padding: 22px 24px; max-width: 720px; }
+.settings-panel p { margin: 0 0 14px; max-width: 64ch; }
+.settings-panel label { display: block; font-size: 13px; color: var(--ink-soft); margin: 0 0 14px; }
+.settings-panel label input, .token-form input, .token-form select { display: block; width: 100%; max-width: 360px; height: 38px; padding: 0 12px; margin-top: 6px; font: 13px var(--mono); border: 0; border-radius: 6px; background: var(--paper-2); color: var(--carbon); }
+.button-link { display: inline-block; background: var(--carbon); color: var(--paper); text-decoration: none; border-radius: 6px; padding: 10px 14px; font: 500 12.5px var(--mono); }
+.token-form { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; padding: 18px 20px; }
+.token-form input, .token-form select { margin: 0; width: auto; flex: 1 1 200px; }
+.new-token { flex-basis: 100%; }
+.new-token p { margin: 6px 0; }
+.new-token input { max-width: none; width: 100%; }
+.link-button { background: none; border: 0; padding: 0; font: inherit; color: var(--fail); cursor: pointer; text-decoration: underline; }
+.org-list { display: grid; gap: 6px; }
+.org-list button.org { width: 100%; display: flex; justify-content: space-between; background: none; border: 0; padding: 10px 0; font: inherit; color: var(--carbon); cursor: pointer; border-bottom: 1px dashed #00000020; }
+.org-list button.org span { font: 12px var(--mono); color: var(--ink-soft); }
+.org-list button.org.current { cursor: default; font-weight: 600; }

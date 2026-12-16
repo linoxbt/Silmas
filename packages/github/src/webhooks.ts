@@ -1,6 +1,7 @@
 import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
-import { and, eq, githubInstallations, inboundDeliveries, orgs, projects, runs, type Db } from "@silmas/db";
+import { and, eq, githubInstallations, inboundDeliveries, projects, runs, type Db } from "@silmas/db";
 import type { GitHubApp, InstallationClient } from "./client";
+import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 import { CHECK_RUN_NAME } from "./checks";
 
 export interface GitHubWebhookDeps {
@@ -10,6 +11,8 @@ export interface GitHubWebhookDeps {
   enqueueRun: (runId: string) => Promise<void>;
   /** public report URL for check-run details links */
   appUrl?: string;
+  /** lets the App owner's installation join the org that registered the App */
+  appConfig?: Pick<GitHubAppConfig, "ownerGithubId" | "registeredByOrgId"> | null;
 }
 
 export interface WebhookResult {
@@ -129,9 +132,11 @@ async function installation(deps: GitHubWebhookDeps, p: any): Promise<WebhookRes
   const added: string[] = (p.repositories ?? p.repositories_added ?? []).map((r: any) => r.full_name);
   const removed = new Set<string>((p.repositories_removed ?? []).map((r: any) => r.full_name));
   if (!existing) {
-    const orgId = newId("org");
-    await deps.db.insert(orgs).values({ id: orgId, name: p.installation.account?.login ?? `installation ${id}` });
-    await deps.db.insert(githubInstallations).values({ installationId: id, orgId, accountLogin: p.installation.account?.login ?? "", repos: added });
+    await ensureInstallationOrg(
+      deps.db,
+      { installationId: id, accountLogin: p.installation.account?.login ?? "", accountId: p.installation.account?.id, repos: added },
+      deps.appConfig,
+    );
   } else {
     const repos = [...new Set([...existing.repos, ...added])].filter((r) => !removed.has(r));
     await deps.db.update(githubInstallations).set({ repos }).where(eq(githubInstallations.installationId, id));

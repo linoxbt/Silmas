@@ -16,7 +16,7 @@ export default async (req: Request) => {
 
   const worker = await import("@silmas/worker");
   const deps = await worker.productionDeps();
-  worker.installGitHubIntegration(deps.db);
+  await worker.installGitHubIntegration(deps.db);
   try {
     await worker.executeRun(runId, deps, await worker.productionHandlers(deps));
   } catch (e) {
