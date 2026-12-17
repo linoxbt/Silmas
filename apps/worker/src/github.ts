@@ -24,6 +24,15 @@ export async function contextFromProject(app: GitHubApp, db: Db, run: RunRow): P
   return { installationId: inst.installationId, repo, headSha, baseSha };
 }
 
+/** Why a run started from the API, CLI or dashboard has no GitHub context, in words the user can act on. */
+export async function missingContext(db: Db, run: RunRow): Promise<string> {
+  const project = await db.query.projects.findFirst({ where: eq(projects.id, run.projectId) });
+  if (!project?.repo) return "the project has no repository. Set one on the project page.";
+  const insts = await db.select().from(githubInstallations).where(eq(githubInstallations.orgId, run.orgId));
+  if (!insts.length) return `the Silmas GitHub App is not installed for this organization. Install it on ${project.repo}, or fix the repository name on the project page.`;
+  return `the Silmas GitHub App is not installed on ${project.repo}. Check the repository name on the project page, or add it to the app on GitHub.`;
+}
+
 /**
  * Source provider for runs on GitHub repositories: tarball of the head or base SHA. Webhook runs carry
  * their GitHub context; API and CLI runs get it from the project's repository when `db` is given.
@@ -40,7 +49,7 @@ export function githubSource(app: GitHubApp, fallback?: SourceProvider, db?: Db)
       }
       if (!gh) {
         if (fallback) return fallback.checkout(run, which);
-        throw new Error(`run ${run.id} has no GitHub context: give the project a repository the GitHub App is installed on`);
+        throw new Error(`cannot download the repository: ${db ? await missingContext(db, run) : "give the project a repository the GitHub App is installed on"}`);
       }
       const sha = which === "base" ? gh.baseSha : gh.headSha;
       if (!sha) throw new Error(`run ${run.id} has no ${which} SHA`);

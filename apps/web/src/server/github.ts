@@ -1,4 +1,5 @@
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
+import { eq, githubInstallations } from "@silmas/db";
 import { loadGitHubAppConfig } from "@silmas/github";
 import type { Viewer } from "./dashboard";
 import { appDeps } from "./deps";
@@ -45,3 +46,18 @@ export const cookieOptions = (maxAge: number) => ({
 
 /** Org-wide access, and owner role for people signed in with GitHub: needed to change settings. */
 export const canAdmin = (v: Viewer) => v.projectId === null && (!v.userId || v.role === "owner");
+
+/** Whether one of the organization's GitHub App installations covers a repository, and which repositories they cover. */
+export async function repoCoverage(orgId: string, repo: string) {
+  const insts = await appDeps().db.select().from(githubInstallations).where(eq(githubInstallations.orgId, orgId));
+  const repos = [...new Set(insts.flatMap((i) => i.repos))].sort();
+  const match = repos.find((r) => r.toLowerCase() === repo.toLowerCase());
+  return { covered: !!match, name: match ?? repo, installed: insts.length > 0, repos };
+}
+
+/** Why a repository cannot be used, in words for the person setting up the project. */
+export function coverageProblem(cov: { installed: boolean }, repo: string) {
+  return cov.installed
+    ? `The Silmas GitHub App is not installed on ${repo}. Check the name, or add that repository to the app on GitHub.`
+    : `The Silmas GitHub App is not installed on any repository in this organization yet. Install it on ${repo}, then try again.`;
+}

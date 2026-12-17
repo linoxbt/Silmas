@@ -10,7 +10,7 @@ import { deleteSession, SESSION_PREFIX, switchSessionOrg } from "@silmas/github"
 import { and, apiTokens, eq, projects, runs } from "@silmas/db";
 import { newId, type RunKind } from "@silmas/core";
 import { issueApiToken } from "./api";
-import { canAdmin } from "./github";
+import { canAdmin, coverageProblem, repoCoverage } from "./github";
 
 export async function login(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
   const token = String(form.get("token") ?? "").trim();
@@ -100,10 +100,16 @@ export async function createProject(_prev: ProjectFormState | undefined, form: F
   if (repo && !REPO.test(repo)) return { field: "repo", error: "Write the repository as owner/name, for example acme/payments-api." };
   if (!BRANCH.test(branch)) return { field: "branch", error: "That is not a valid branch name." };
   if (config.startsWith("/") || config.includes("..")) return { field: "config", error: "The config path is relative to the repository root." };
+  let repoName = repo;
+  if (repo) {
+    const cov = await repoCoverage(viewer.orgId, repo);
+    if (!cov.covered) return { field: "repo", error: coverageProblem(cov, repo) };
+    repoName = cov.name;
+  }
   const db = appDeps().db;
   const [row] = await db
     .insert(projects)
-    .values({ id: newId("prj"), orgId: viewer.orgId, slug, repo: repo || null, defaultBranch: branch, configPath: config })
+    .values({ id: newId("prj"), orgId: viewer.orgId, slug, repo: repoName || null, defaultBranch: branch, configPath: config })
     .onConflictDoNothing()
     .returning();
   if (!row) return { field: "slug", error: `A project called ${slug} already exists in this organization.` };
@@ -130,6 +136,24 @@ async function queueRun(orgId: string, projectId: string, ref: string, kind: Run
       .where(eq(runs.id, run!.id));
   }
   return run!.id;
+}
+
+/** Point a project at another repository, from the notice on its page. */
+export async function changeProjectRepo(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
+  const viewer = await requireViewer();
+  if (viewer.projectId) return { error: "This sign-in cannot change the project." };
+  const db = appDeps().db;
+  const project = await db.query.projects.findFirst({
+    where: and(eq(projects.id, String(form.get("project") ?? "")), eq(projects.orgId, viewer.orgId)),
+  });
+  if (!project) return { error: "That project no longer exists." };
+  const repo = String(form.get("repo") ?? "").trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "");
+  if (!REPO.test(repo)) return { error: "Write the repository as owner/name, for example acme/payments-api." };
+  const cov = await repoCoverage(viewer.orgId, repo);
+  if (!cov.covered) return { error: coverageProblem(cov, repo) };
+  await db.update(projects).set({ repo: cov.name }).where(eq(projects.id, project.id));
+  revalidatePath(`/projects/${project.slug}`);
+  redirect(`/projects/${project.slug}`);
 }
 
 /** "Run now" on a project page: a full run of the default branch. */

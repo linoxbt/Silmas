@@ -4,6 +4,9 @@ import { appDeps } from "@/server/deps";
 import { projectPage, projectSecrets } from "@/server/dashboard";
 import { removeSecret, startRun } from "@/server/actions";
 import { SecretForm } from "@/secrets-form";
+import { RepoForm } from "@/repo-form";
+import { installUrl } from "@silmas/github";
+import { githubConfig, repoCoverage } from "@/server/github";
 import { requireViewer } from "@/server/session";
 import { Badge, Shell, ago } from "@/components";
 
@@ -16,6 +19,10 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   if (!data) notFound();
   const { project, runs, baseline, heatmap, heatmapRunId } = data;
   const secrets = (await projectSecrets(appDeps().db, viewer, project.id)) ?? [];
+  const cov = await repoCoverage(viewer.orgId, project.repo ?? "");
+  const cfg = await githubConfig();
+  const install = cfg ? installUrl(cfg) : undefined;
+  const runnable = !!project.repo && cov.covered;
   return (
     <Shell>
       <div className="page-head">
@@ -30,7 +37,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
             )}
           </p>
         </div>
-        {project.repo && (
+        {runnable && (
           <form action={startRun}>
             <input type="hidden" name="project" value={project.id} />
             <button type="submit" className="primary">
@@ -39,6 +46,20 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
           </form>
         )}
       </div>
+
+      {!runnable && (
+        <div className="notice error">
+          <p>
+            {!project.repo
+              ? "This project has no repository yet, so Silmas has nothing to test."
+              : cov.installed
+                ? `Silmas can't open ${project.repo}: the GitHub App isn't installed on it. The name may be misspelled, or the repository isn't added to the app.`
+                : `Silmas can't open ${project.repo}: the GitHub App isn't installed for this organization yet.`}{" "}
+            {cov.repos.length ? "Pick a repository the app can reach:" : install ? <>Install the app on GitHub, then come back here. <a href={install}>Install the GitHub App</a></> : null}
+          </p>
+          <RepoForm projectId={project.id} current={project.repo} repos={cov.repos} />
+        </div>
+      )}
 
       <h2>Runs</h2>
       <div className="panel">
