@@ -18,8 +18,10 @@ profiles:
     model: anthropic/claude-sonnet-5-5
     mode: plan
     retrieval: docs+spec
-  - id: gpt-plan
-    model: openai/gpt-5.5
+  # Two Claude models for now: trysilmas.tech has an Anthropic key and no OpenAI key. To add GPT,
+  # set OPENAI_API_KEY on the site and add a profile with model openai/gpt-5.5.
+  - id: haiku-plan
+    model: anthropic/claude-haiku-5-5
     mode: plan
     retrieval: docs+spec
 repeats: { pull_request: 5, baseline: 10 }
