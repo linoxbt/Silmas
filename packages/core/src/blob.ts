@@ -61,17 +61,18 @@ export class MemoryBlobStore implements BlobStore {
 
 /** Netlify Blobs (used when the app runs on Netlify). Loaded lazily so other runtimes never import it. */
 export class NetlifyBlobStore implements BlobStore {
-  private store?: Promise<{
+  private mod?: Promise<typeof import("@netlify/blobs")>;
+  constructor(private name = "silmas") {}
+  // The store is opened for every operation: getStore reads the invocation's access token, and a warm
+  // function instance reused for a later invocation would otherwise keep the first one's expired token.
+  private async open(key: string): Promise<{
     set(key: string, body: string | Blob): Promise<unknown>;
     get(key: string, opts: { type: "text" }): Promise<string | null>;
     getMetadata(key: string): Promise<unknown>;
-  }>;
-  constructor(private name = "silmas") {}
-  // opened on first use, so a store built outside Netlify only fails when it is actually used
-  private open(key: string) {
-    if (key.includes("..")) return Promise.reject(new Error(`invalid blob key ${key}`));
-    this.store ??= import("@netlify/blobs").then((m) => m.getStore({ name: this.name, consistency: "strong" }) as never);
-    return this.store;
+  }> {
+    if (key.includes("..")) throw new Error(`invalid blob key ${key}`);
+    this.mod ??= import("@netlify/blobs");
+    return (await this.mod).getStore({ name: this.name, consistency: "strong" }) as never;
   }
   async put(key: string, body: string | Uint8Array) {
     await (await this.open(key)).set(key, typeof body === "string" ? body : new Blob([new Uint8Array(body)]));
