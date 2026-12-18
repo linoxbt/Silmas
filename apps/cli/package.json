@@ -12,13 +12,18 @@
     "silmas": "./dist/silmas.mjs"
   },
   "scripts": {
-    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/silmas.mjs --banner:js=\"import{createRequire}from'module';const require=createRequire(import.meta.url);\" --external:@scalar/* --external:ai --external:@ai-sdk/*",
+    "build": "esbuild src/bin.ts --bundle --platform=node --format=esm --target=node22 --outfile=dist/silmas.mjs --banner:js=\"import{createRequire as __silmasRequire}from'module';const require=__silmasRequire(import.meta.url);\" --external:@scalar/* --external:ai --external:@ai-sdk/*",
     "silmas": "tsx src/bin.ts"
   },
   "dependencies": {
+    "@ai-sdk/anthropic": "^4.0.121",
+    "@ai-sdk/google": "^4.0.140",
+    "@ai-sdk/openai": "^4.0.135",
+    "@scalar/openapi-parser": "^0.29.36",
     "@silmas/core": "workspace:*",
     "@silmas/ingest": "workspace:*",
-    "@silmas/worker": "workspace:*"
+    "@silmas/worker": "workspace:*",
+    "ai": "^7.1.6"
   },
   "devDependencies": {
     "@silmas/golden-api": "workspace:*"
