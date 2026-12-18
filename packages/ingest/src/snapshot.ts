@@ -1,6 +1,6 @@
 import { readFile } from "node:fs/promises";
 import { join } from "node:path";
-import { putContentAddressed, sha256, stableStringify, type BlobStore, type SilmasConfig } from "@silmas/core";
+import { insideRoot, putContentAddressed, safeFetchText, sha256, stableStringify, type BlobStore, type SilmasConfig } from "@silmas/core";
 import { chunkMarkdown, type Chunk } from "./chunk";
 import { HashingEmbedder, type Embedder } from "./embed";
 import { buildOperationIndex, type OperationIndex } from "./operations";
@@ -51,8 +51,8 @@ export async function buildSnapshot(input: BuildSnapshotInput): Promise<BuiltSna
   const specSrc = config.sources.spec;
   const specText =
     "path" in specSrc
-      ? await readFile(join(root, specSrc.path), "utf8")
-      : await (await (input.fetchFn ?? fetch)(specSrc.url)).text();
+      ? await readFile(insideRoot(root, specSrc.path, "spec path"), "utf8")
+      : await safeFetchText(specSrc.url, { fetchFn: input.fetchFn });
   const spec = await loadSpec(specText);
   const specKey = await putContentAddressed(blobs, "specs", specText);
   const index = buildOperationIndex(spec.doc);

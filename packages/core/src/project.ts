@@ -1,5 +1,6 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
+import { insideRoot } from "./safety";
 import { parseConfig, type SilmasConfig } from "./config";
 import { parseTask, type TaskSpec } from "./task";
 
@@ -12,9 +13,10 @@ export interface LoadedProject {
 }
 
 /** Load `.silmas/silmas.yaml` and every task under the configured tasks directory. */
-export async function loadProjectDir(root: string, configPath = ".silmas/silmas.yaml"): Promise<LoadedProject> {
-  const config = parseConfig(await readFile(join(root, configPath), "utf8"));
-  const dir = join(root, config.tasks);
+export async function loadProjectDir(root: string, configPath = ".silmas/silmas.yaml", trusted?: SilmasConfig): Promise<LoadedProject> {
+  // `trusted` replaces the checkout's own config (a pull request's runs use the base branch's)
+  const config = trusted ?? parseConfig(await readFile(insideRoot(root, configPath, "config path"), "utf8"));
+  const dir = insideRoot(root, config.tasks, "tasks directory");
   const files = (await readdir(dir)).filter((f) => /\.ya?ml$/.test(f)).sort();
   const tasks: TaskSpec[] = [];
   const taskYaml: Record<string, string> = {};

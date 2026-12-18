@@ -1,6 +1,6 @@
 import { readdir, readFile } from "node:fs/promises";
 import { join, relative } from "node:path";
-import type { DocsSource } from "@silmas/core";
+import { insideRoot, safeFetchText, type DocsSource } from "@silmas/core";
 
 export interface DocPage {
   /** repo-relative file path, for repo docs */
@@ -29,7 +29,8 @@ export function globToRegex(glob: string): RegExp {
 async function walk(dir: string): Promise<string[]> {
   const out: string[] = [];
   for (const e of await readdir(dir, { withFileTypes: true })) {
-    if (e.name.startsWith(".") || e.name === "node_modules") continue;
+    // symbolic links could point outside the checkout
+    if (e.name.startsWith(".") || e.name === "node_modules" || e.isSymbolicLink()) continue;
     const p = join(dir, e.name);
     if (e.isDirectory()) out.push(...(await walk(p)));
     else out.push(p);
@@ -38,7 +39,7 @@ async function walk(dir: string): Promise<string[]> {
 }
 
 export async function loadRepoDocs(root: string, src: Extract<DocsSource, { type: "repo" }>): Promise<DocPage[]> {
-  const base = join(root, src.path);
+  const base = insideRoot(root, src.path, "docs path");
   const res = src.include.map(globToRegex);
   const files = (await walk(base)).sort();
   const pages: DocPage[] = [];
@@ -57,15 +58,29 @@ export async function loadRepoDocs(root: string, src: Extract<DocsSource, { type
 type Fetch = typeof fetch;
 
 /** llms.txt: fetch the index and follow linked Markdown pages (spec 6.1). */
-export async function loadLlmsTxt(url: string, fetchFn: Fetch = fetch, limit = 300): Promise<DocPage[]> {
-  const index = await (await fetchFn(url)).text();
+export async function loadLlmsTxt(url: string, fetchFn?: Fetch, limit = 300): Promise<DocPage[]> {
+  // the URL comes from repository config: public https hosts only, with timeouts and size caps
+  const index = await safeFetchText(url, { fetchFn });
   const links = [...index.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)]
-    .map((m) => new URL(m[1]!, url).toString())
+    .map((m) => {
+      try {
+        return new URL(m[1]!, url).toString();
+      } catch {
+        return "";
+      }
+    })
     .filter((u) => /\.mdx?($|[?#])/.test(u));
   const pages: DocPage[] = [{ url, mdx: false, content: index }];
+  let total = index.length;
   for (const link of [...new Set(links)].slice(0, limit)) {
-    const res = await fetchFn(link);
-    if (res.ok) pages.push({ url: link, mdx: link.endsWith(".mdx"), content: await res.text() });
+    if (total > 20_000_000) break;
+    try {
+      const content = await safeFetchText(link, { fetchFn, maxBytes: 2_000_000 });
+      total += content.length;
+      pages.push({ url: link, mdx: link.endsWith(".mdx"), content });
+    } catch {
+      // a broken or refused link is left out, as before for non-2xx pages
+    }
   }
   return pages;
 }
@@ -90,7 +105,8 @@ export async function crawlWithFirecrawl(
   });
   if (!start.ok) throw new Error(`firecrawl crawl failed: ${start.status}`);
   const { id } = (await start.json()) as { id: string };
-  for (let i = 0; i < 600; i++) {
+  // at most five minutes: a run has a time budget of its own
+  for (let i = 0; i < 150; i++) {
     const res = await fetchFn(`https://api.firecrawl.dev/v2/crawl/${id}`, { headers });
     const body = (await res.json()) as { status: string; data?: { markdown?: string; metadata?: { sourceURL?: string } }[] };
     if (body.status === "completed") {

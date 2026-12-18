@@ -116,3 +116,19 @@ describe("hybrid search", () => {
     expect(pag[0]!.title).toBe("Fetching the next page");
   });
 });
+
+describe("untrusted repository paths", () => {
+  it("skips symlinks and refuses docs paths outside the checkout", async () => {
+    const { mkdtemp, mkdir, symlink, writeFile } = await import("node:fs/promises");
+    const { tmpdir } = await import("node:os");
+    const { join } = await import("node:path");
+    const { loadRepoDocs } = await import("../src");
+    const root = await mkdtemp(join(tmpdir(), "silmas-ingest-"));
+    await mkdir(join(root, "docs"), { recursive: true });
+    await writeFile(join(root, "docs/ok.md"), "# OK\n");
+    await symlink("/etc/hostname", join(root, "docs/leak.md"));
+    const docs = await loadRepoDocs(root, { type: "repo", path: "docs/", include: ["**/*.md"] } as never);
+    expect(docs.map((d) => d.filePath)).toEqual(["docs/ok.md"]);
+    await expect(loadRepoDocs(root, { type: "repo", path: "../../etc", include: ["**/*"] } as never)).rejects.toThrow(/leaves the repository/);
+  });
+});

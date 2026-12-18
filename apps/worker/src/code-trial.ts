@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { hostedMode, type ProfileConfig } from "@silmas/core";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -23,13 +24,31 @@ export interface ProgramRun {
 }
 
 /**
+ * Code and Agent mode run AI-written programs. The docs that steer the model come from pull requests,
+ * so on the hosted service those programs are untrusted code, and this deployment has no isolated
+ * sandbox for them. They only run where SILMAS_ALLOW_UNSANDBOXED_CODE=1 says the operator accepts that
+ * (a self-hosted worker that only runs its owner's repositories), or outside hosted mode (the CLI).
+ */
+export function assertCodeModeAllowed(profiles?: Pick<ProfileConfig, "id" | "mode">[], env: NodeJS.ProcessEnv = process.env) {
+  if (!hostedMode(env) || env.SILMAS_ALLOW_UNSANDBOXED_CODE === "1") return;
+  const offending = profiles ? profiles.filter((p) => p.mode !== "plan") : [{ id: "?", mode: "code" as const }];
+  if (!offending.length) return;
+  throw new Error(
+    `profile${offending.length > 1 ? "s" : ""} ${offending.map((p) => `${p.id} (mode: ${p.mode})`).join(", ")}: Code and Agent mode run AI-written programs, which needs an isolated sandbox this Silmas deployment does not have. Use mode: plan, or run them locally with the CLI (silmas run --local).`,
+  );
+}
+
+/**
  * Run a generated program with the recorder as its only route out (amendment A2): HTTP(S)_PROXY with
  * the trial ID as proxy credentials, NODE_USE_ENV_PROXY=1 so the global fetch honours it, and the
  * per-run CA in NODE_EXTRA_CA_CERTS. The environment is built from scratch: no worker secrets leak in.
- * Production runs this inside the Firecracker sandbox with a deny-all network policy; locally it is a
- * child process.
+ *
+ * This is a plain child process, not a sandbox: it shares the host's user, file system and network
+ * (only fetch honours the proxy). That is acceptable on the user's own machine (the CLI) and nowhere
+ * else, so the hosted service refuses to run it (see assertCodeModeAllowed).
  */
 export async function runProgram(code: string, o: { proxyUrl: string; caPath?: string; env: Record<string, string>; timeoutMs: number }): Promise<ProgramRun> {
+  assertCodeModeAllowed();
   const dir = await mkdtemp(join(tmpdir(), "silmas-code-"));
   try {
     await writeFile(join(dir, "main.mjs"), code);

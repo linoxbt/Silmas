@@ -79,7 +79,7 @@ export async function handleGitHubWebhook(deps: GitHubWebhookDeps, headers: Head
 
   let result: WebhookResult;
   try {
-    result = await route(deps, event, payload);
+    result = await route(deps, event, payload, delivery);
   } catch (e) {
     // kept as failed with the reason; a redelivery from GitHub runs it again
     const message = e instanceof Error ? e.message : String(e);
@@ -93,7 +93,7 @@ export async function handleGitHubWebhook(deps: GitHubWebhookDeps, headers: Head
   return result;
 }
 
-async function route(deps: GitHubWebhookDeps, event: string, p: any): Promise<WebhookResult> {
+async function route(deps: GitHubWebhookDeps, event: string, p: any, deliveryId?: string): Promise<WebhookResult> {
   switch (event) {
     case "ping":
       return { status: 200, action: "pong" };
@@ -110,15 +110,20 @@ async function route(deps: GitHubWebhookDeps, event: string, p: any): Promise<We
         baseSha: p.pull_request.base.sha,
         prNumber: p.pull_request.number,
         kind: "pr",
+        fork: !!p.pull_request.head?.repo && p.pull_request.head.repo.full_name !== p.repository.full_name,
+        deliveryId,
       });
     case "push": {
       const branch = String(p.ref ?? "").replace(/^refs\/heads\//, "");
       if (branch !== p.repository.default_branch || p.deleted) return { status: 200, action: "ignored" };
-      return startRun(deps, { installationId: p.installation.id, repo: p.repository.full_name, defaultBranch: branch, headSha: p.after, kind: "baseline" });
+      return startRun(deps, { installationId: p.installation.id, repo: p.repository.full_name, defaultBranch: branch, headSha: p.after, kind: "baseline", deliveryId });
     }
     case "check_run": {
       if (p.action !== "rerequested" || p.check_run?.name !== CHECK_RUN_NAME) return { status: 200, action: "ignored" };
       const pr = p.check_run.pull_requests?.[0];
+      // a re-run with no pull request (GitHub leaves the list empty for forks) only counts as a baseline
+      // when it is for the default branch; anything else would let a fork's commit become the baseline
+      if (!pr && p.check_run.check_suite?.head_branch !== p.repository.default_branch) return { status: 200, action: "ignored_rerun_outside_default_branch" };
       return startRun(deps, {
         installationId: p.installation.id,
         repo: p.repository.full_name,
@@ -128,6 +133,7 @@ async function route(deps: GitHubWebhookDeps, event: string, p: any): Promise<We
         prNumber: pr?.number,
         kind: pr ? "pr" : "baseline",
         force: true,
+        deliveryId,
       });
     }
     default:
@@ -166,6 +172,10 @@ interface StartInput {
   prNumber?: number;
   kind: "pr" | "baseline";
   force?: boolean;
+  /** the pull request comes from a fork */
+  fork?: boolean;
+  /** GitHub delivery ID: a redelivery reuses the run it already created */
+  deliveryId?: string;
 }
 
 /** Find or create the project for a repo that carries a Silmas config. */
@@ -173,7 +183,11 @@ async function projectForRepo(deps: GitHubWebhookDeps, gh: InstallationClient, s
   const inst = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, s.installationId) });
   if (!inst) return { error: "unknown_installation" as const };
   let project = await deps.db.query.projects.findFirst({ where: and(eq(projects.orgId, inst.orgId), eq(projects.repo, s.repo)) });
-  const configText = await gh.fileText(s.repo, project?.configPath ?? ".silmas/silmas.yaml", s.headSha);
+  const path = project?.configPath ?? ".silmas/silmas.yaml";
+  // A pull request's own config is untrusted (anyone can open one, forks included): trigger paths,
+  // repeats and everything else come from its base commit. Only a PR that adds Silmas has none there.
+  let configText = s.kind === "pr" && s.baseSha ? await gh.fileText(s.repo, path, s.baseSha) : null;
+  configText ??= await gh.fileText(s.repo, path, s.headSha);
   if (!configText) return { error: "no_config" as const };
   let config: SilmasConfig;
   try {
@@ -182,17 +196,33 @@ async function projectForRepo(deps: GitHubWebhookDeps, gh: InstallationClient, s
     return { error: "invalid_config" as const };
   }
   if (!project) {
-    [project] = await deps.db
-      .insert(projects)
-      .values({ id: newId("prj"), orgId: inst.orgId, slug: config.project, repo: s.repo, defaultBranch: s.defaultBranch })
-      .onConflictDoNothing()
-      .returning();
-    project ??= await deps.db.query.projects.findFirst({ where: and(eq(projects.orgId, inst.orgId), eq(projects.slug, config.project)) });
+    // the config's project name may already belong to another repository in this org: never attach
+    // this repository's runs to it; fall back to a name derived from the repository instead
+    const repoName = s.repo.split("/").pop()!.toLowerCase().replace(/[^a-z0-9-]+/g, "-");
+    for (const slug of [config.project, `${config.project}-${repoName}`, `${repoName}-${newId("x").slice(-6).toLowerCase()}`]) {
+      [project] = await deps.db
+        .insert(projects)
+        .values({ id: newId("prj"), orgId: inst.orgId, slug, repo: s.repo, defaultBranch: s.defaultBranch })
+        .onConflictDoNothing()
+        .returning();
+      // a concurrent delivery may have created it for this same repository
+      project ??= await deps.db.query.projects.findFirst({ where: and(eq(projects.orgId, inst.orgId), eq(projects.repo, s.repo)) });
+      if (project) break;
+    }
+    if (!project) return { error: "project_name_taken" as const };
   }
-  return { project: project!, config };
+  return { project, config };
 }
 
 async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<WebhookResult> {
+  // a redelivery of a delivery that already created its run continues that run instead of a second one
+  if (s.deliveryId) {
+    const prior = await deps.db.query.runs.findFirst({ where: sql`${runs.summary}->>'deliveryId' = ${s.deliveryId}` });
+    if (prior) {
+      if (prior.status === "queued") await deps.enqueueRun(prior.id);
+      return { status: 202, action: "run_started", runId: prior.id };
+    }
+  }
   const gh = await deps.app.installation(s.installationId);
   const found = await projectForRepo(deps, gh, s);
   if ("error" in found) return { status: 200, action: found.error! };
@@ -204,19 +234,8 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
     if (!files.some((f) => matchesAny(f.filename, config.triggers.pull_request!.paths))) return { status: 200, action: "no_matching_paths" };
   }
   const runId = newId("run");
-  let checkRunId: number | undefined;
-  if (s.kind === "pr") {
-    const check = await gh.createCheckRun(s.repo, {
-      name: CHECK_RUN_NAME,
-      head_sha: s.headSha,
-      status: "in_progress",
-      external_id: runId,
-      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
-      output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
-    });
-    checkRunId = check.id;
-  }
-  const github: GitHubRunContext = { installationId: s.installationId, repo: s.repo, checkRunId, headSha: s.headSha, baseSha: s.baseSha };
+  const github: GitHubRunContext = { installationId: s.installationId, repo: s.repo, headSha: s.headSha, baseSha: s.baseSha };
+  // the run row comes first, keyed to the delivery, so a failure below never orphans a check run
   await deps.db.insert(runs).values({
     id: runId,
     orgId: project.orgId,
@@ -228,9 +247,23 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
     headSha: s.headSha,
     baseSha: s.baseSha ?? null,
     prNumber: s.prNumber ?? null,
-    githubCheckRunId: checkRunId ?? null,
-    summary: { github },
+    summary: { github, ...(s.deliveryId ? { deliveryId: s.deliveryId } : {}), ...(s.fork ? { fork: true } : {}) },
   });
+  if (s.kind === "pr") {
+    const check = await gh.createCheckRun(s.repo, {
+      name: CHECK_RUN_NAME,
+      head_sha: s.headSha,
+      status: "in_progress",
+      external_id: runId,
+      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
+      output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
+    });
+    github.checkRunId = check.id;
+    await deps.db
+      .update(runs)
+      .set({ githubCheckRunId: check.id, summary: sql`jsonb_set(${runs.summary}, '{github}', ${JSON.stringify(github)}::jsonb)` })
+      .where(eq(runs.id, runId));
+  }
   await deps.enqueueRun(runId);
   return { status: 202, action: "run_started", runId };
 }

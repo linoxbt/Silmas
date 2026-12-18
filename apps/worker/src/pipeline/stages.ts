@@ -1,9 +1,12 @@
-import { access } from "node:fs/promises";
-import { agentsWithEnv, modelEnvFor } from "../model-keys";
+import { access, readFile } from "node:fs/promises";
+import { agentsWithEnv, MODEL_KEY_NAMES, modelEnvFor } from "../model-keys";
 import { join } from "node:path";
 import {
+  assertPublicUrl,
+  insideRoot,
   loadProjectDir,
   newId,
+  parseConfig,
   openSecret,
   type Kms,
   providerOf,
@@ -31,6 +34,7 @@ import {
   tasks as tasksT,
   trials as trialsT,
   secrets as secretsT,
+  projects as projectsT,
   usageEvents,
   violations as violationsT,
   findings as findingsT,
@@ -64,7 +68,7 @@ import type { PlanAgent } from "@silmas/agents";
 import { evidenceFromTrial } from "../attribute";
 import { startLocalExecution, type LocalExecution } from "../local";
 import { type TrialResult } from "../trial";
-import { runTrial } from "../code-trial";
+import { assertCodeModeAllowed, runTrial } from "../code-trial";
 import { executeRun } from "./execute";
 import { handlersFrom, type PipelineDeps, type RunRow, type StageContext, type StageHandlers } from "./context";
 
@@ -126,6 +130,25 @@ interface LoadedRun {
   config: SilmasConfig;
   profiles: ProfileConfig[];
   snapshot: BuiltSnapshot;
+  /** where the config came from: a PR's own head is untrusted and never sees project secrets */
+  configFrom: "head" | "base";
+  configPath: string;
+}
+
+/**
+ * The config a run may trust. Baselines and manual runs read their own ref. A pull request is
+ * written by whoever opened it (forks included), so its runs use the base branch's config: target,
+ * secrets, profiles, repeats and paths. Docs and tasks still come from the PR's head, under the base
+ * config's paths. A PR that adds Silmas has no base config; it runs its own on the mock target only.
+ */
+async function trustedConfig(ctx: Ctx, configPath: string): Promise<SilmasConfig | undefined> {
+  if (ctx.run.kind !== "pr") return undefined;
+  try {
+    const { root } = await ctx.services.source.checkout(ctx.run, "base");
+    return parseConfig(await readFile(insideRoot(root, configPath, "config path"), "utf8"));
+  } catch {
+    return undefined;
+  }
 }
 
 const loaded = new Map<string, Promise<LoadedRun>>();
@@ -136,13 +159,18 @@ async function loadRun(ctx: Ctx): Promise<LoadedRun> {
     loaded.set(
       key,
       (async () => {
+        const row = await ctx.db.query.projects.findFirst({ where: eq(projectsT.id, ctx.run.projectId) });
+        const configPath = row?.configPath ?? ".silmas/silmas.yaml";
+        const trusted = await trustedConfig(ctx, configPath);
         const { root } = await ctx.services.source.checkout(ctx.run, "head");
-        const project = await loadProjectDir(root);
+        const project = await loadProjectDir(root, configPath, trusted);
+        const configFrom = ctx.run.kind === "pr" && !trusted ? "head" : "base";
+        const docsUrl = (ctx.run.summary as { docsUrl?: string } | null)?.docsUrl ?? undefined;
         const ing = ctx.outputs.ingest as { manifestKey: string } | undefined;
         const snapshot = ing
           ? await openSnapshot(ctx.blobs, ing.manifestKey)
-          : await buildSnapshot({ root, config: project.config, blobs: ctx.blobs, embedder: ctx.services.embedder, commitSha: ctx.run.headSha ?? undefined });
-        return { project, config: project.config, profiles: effectiveProfiles(project.config, ctx.services), snapshot };
+          : await buildSnapshot({ root, config: project.config, blobs: ctx.blobs, embedder: ctx.services.embedder, commitSha: ctx.run.headSha ?? undefined, docsUrl });
+        return { project, config: project.config, profiles: effectiveProfiles(project.config, ctx.services), snapshot, configFrom, configPath };
       })(),
     );
   return loaded.get(key)!;
@@ -185,7 +213,8 @@ const trialRecordKey = (runId: string, trialId: string) => `runs/${runId}/trials
 
 /** 1. ingest: head snapshot, suite, baseline lookup (building one first if none exists, spec 5.2 step 3). */
 async function ingest(ctx: Ctx, handlers: StageHandlers) {
-  const { project, config, profiles, snapshot } = await loadRun(ctx);
+  const { project, config, profiles, snapshot, configFrom, configPath } = await loadRun(ctx);
+  assertCodeModeAllowed(profiles);
   const { snapshotId } = await persistSnapshot(ctx.db, { orgId: ctx.run.orgId, projectId: ctx.run.projectId, built: snapshot });
   const version = suiteVersion(project.tasks);
   let suite = await ctx.db.query.suites.findFirst({ where: and(eq(suites.projectId, ctx.run.projectId), eq(suites.version, version)) });
@@ -202,7 +231,7 @@ async function ingest(ctx: Ctx, handlers: StageHandlers) {
   if (ctx.run.kind === "pr") {
     let baseline = await findBaseline(ctx, key);
     // a pull request that adds Silmas has nothing to compare against: run the head on its own
-    if (!baseline && !(await hasConfig(ctx.services.source, ctx.run, "base"))) {
+    if (!baseline && !(await hasConfig(ctx.services.source, ctx.run, "base", configPath))) {
       ctx.log?.("base has no Silmas config; running without a baseline", { runId: ctx.run.id });
       noBaseline = "the base branch has no .silmas/silmas.yaml yet";
     } else if (!baseline) {
@@ -233,15 +262,15 @@ async function ingest(ctx: Ctx, handlers: StageHandlers) {
   }
   await ctx.db
     .update(runs)
-    .set({ suiteId: suite!.id, headSnapshotId: snapshotId, baseSnapshotId, baselineRunId, summary: { ...(ctx.run.summary ?? {}), configKey: key, ...(noBaseline ? { noBaseline } : {}) } })
+    .set({ suiteId: suite!.id, headSnapshotId: snapshotId, baseSnapshotId, baselineRunId, summary: { ...(ctx.run.summary ?? {}), configKey: key, configFrom, ...(noBaseline ? { noBaseline } : {}) } })
     .where(eq(runs.id, ctx.run.id));
   return { snapshotId, manifestKey: snapshot.manifestKey, suiteVersion: version, configKey: key, baselineRunId, baseSnapshotId, tasks: project.tasks.length };
 }
 
-async function hasConfig(source: SourceProvider, run: RunRow, which: "head" | "base") {
+async function hasConfig(source: SourceProvider, run: RunRow, which: "head" | "base", configPath = ".silmas/silmas.yaml") {
   try {
     const { root } = await source.checkout(run, which);
-    await access(join(root, ".silmas/silmas.yaml"));
+    await access(insideRoot(root, configPath, "config path"));
     return true;
   } catch {
     return false;
@@ -292,12 +321,18 @@ async function select(ctx: Ctx) {
   return { ...sel, changedChunkIds: [...docs.added, ...docs.modified], changedOperationIds: spec.changedOperationIds, specDiffEngine: spec.engine };
 }
 
-/** Mock target by default; a customer sandbox when configured, with its credential opened from sealed secrets. */
-async function defaultExecution(ctx: Ctx, projectId: string, snapshot: BuiltSnapshot, config: SilmasConfig) {
+/**
+ * Mock target by default; a customer sandbox when configured, with its credential opened from sealed
+ * secrets. Only a trusted config (see trustedConfig) may name a sandbox: an untrusted one runs on the
+ * mock. A sandbox credential can never be a model provider key, and its URL must be a public host.
+ */
+async function defaultExecution(ctx: Ctx, projectId: string, snapshot: BuiltSnapshot, config: SilmasConfig, configFrom: "head" | "base") {
   const base = { credentialEnv: config.target.credential_env, blobs: ctx.blobs };
-  if (config.target.type !== "sandbox") return startLocalExecution(snapshot, base);
+  if (config.target.type !== "sandbox" || configFrom === "head") return startLocalExecution(snapshot, base);
   const sb = config.target.sandbox;
   if (!sb) throw new Error("target.type is sandbox but target.sandbox is missing");
+  if ((MODEL_KEY_NAMES as readonly string[]).includes(sb.credential)) throw new Error(`target.sandbox.credential cannot be the model key ${sb.credential}; save the sandbox's test key under its own name`);
+  await assertPublicUrl(sb.base_url);
   if (!ctx.services.kms) throw new Error("sandbox targets need secret storage (SILMAS_MASTER_KEY)");
   const row = await ctx.db.query.secrets.findFirst({ where: and(eq(secretsT.projectId, projectId), eq(secretsT.name, sb.credential)) });
   if (!row) throw new Error(`secret ${sb.credential} is not set for this project (PUT /v1/secrets/${sb.credential})`);
@@ -306,12 +341,12 @@ async function defaultExecution(ctx: Ctx, projectId: string, snapshot: BuiltSnap
 
 /** 3. trials: fan out task x profile x repeat with per-provider concurrency; ENV_ERROR retried twice. */
 async function trials(ctx: Ctx) {
-  const { project, config, profiles, snapshot } = await loadRun(ctx);
+  const { project, config, profiles, snapshot, configFrom } = await loadRun(ctx);
   const sel = ctx.outputs.select as { selected: { taskId: string }[]; reused: string[] };
   const selected = new Set(sel.selected.map((s) => s.taskId));
   const already = await ctx.db.select({ taskId: trialsT.taskId, profileId: trialsT.profileId, repeat: trialsT.repeat }).from(trialsT).where(eq(trialsT.runId, ctx.run.id));
   const done = new Set(already.map((t) => `${t.taskId}|${t.profileId}|${t.repeat}`));
-  const exec = await (ctx.services.execution ?? ((s, c) => defaultExecution(ctx, ctx.run.projectId, s, c)))(snapshot, config);
+  const exec = await (ctx.services.execution ?? ((s, c) => defaultExecution(ctx, ctx.run.projectId, s, c, configFrom)))(snapshot, config);
   const limits = new Map<string, ReturnType<typeof limiter>>();
   const lim = (model: string) => {
     const p = providerOf(model);
