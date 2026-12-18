@@ -2,6 +2,9 @@ import { z } from "zod";
 import { parse as parseYaml } from "yaml";
 
 /** `.silmas/silmas.yaml` (spec 7.3, amendments A3, A4, A6). */
+/** Hard caps on what one config can ask for: each trial costs real model tokens. */
+export const LIMITS = { profiles: 4, tasks: 100 } as const;
+
 export const RetrievalCondition = z.enum(["docs-only", "spec-only", "docs+spec", "full-context"]);
 export type RetrievalCondition = z.infer<typeof RetrievalCondition>;
 
@@ -15,7 +18,7 @@ export const ProfileConfig = z.object({
   mode: AgentMode.default("plan"),
   retrieval: RetrievalCondition.default("docs+spec"),
   max_tool_steps: z.number().int().positive().max(100).default(20),
-  timeout_s: z.number().int().positive().optional(),
+  timeout_s: z.number().int().positive().max(600).optional(),
 });
 export type ProfileConfig = z.infer<typeof ProfileConfig>;
 
@@ -52,7 +55,7 @@ export const SilmasConfig = z.object({
       schedule: z.string().optional(),
     })
     .default({}),
-  profiles: z.array(ProfileConfig).min(1),
+  profiles: z.array(ProfileConfig).min(1).max(LIMITS.profiles, `at most ${LIMITS.profiles} profiles`),
   repeats: z
     .object({
       pull_request: z.number().int().min(1).max(10).default(5),

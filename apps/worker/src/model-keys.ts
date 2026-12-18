@@ -1,26 +1,60 @@
-import { openSecret, type Kms } from "@silmas/core";
-import { and, eq, inArray, secrets, type Db } from "@silmas/db";
+import { hostedMode, openSecret, type Kms } from "@silmas/core";
+import { and, eq, inArray, orgs, secrets, type Db } from "@silmas/db";
 import { AiSdkPlanAgent, isReferenceModel, resolveModel, type PlanAgent } from "@silmas/agents";
 
 /** Project secrets with these names are model provider keys: used by the worker, never by agents. */
 export const MODEL_KEY_NAMES = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"] as const;
 
+/** Base URL overrides that go with each provider key (Netlify's AI Gateway injects these). */
+const BASE_URLS: Record<(typeof MODEL_KEY_NAMES)[number], string> = {
+  OPENROUTER_API_KEY: "OPENROUTER_BASE_URL",
+  OPENAI_API_KEY: "OPENAI_BASE_URL",
+  ANTHROPIC_API_KEY: "ANTHROPIC_BASE_URL",
+  GEMINI_API_KEY: "GOOGLE_GEMINI_BASE_URL",
+};
+const SERVER_MODEL_ENV = [...MODEL_KEY_NAMES, ...Object.values(BASE_URLS), "AI_GATEWAY_API_KEY"];
+
 /**
- * The environment models are resolved against for a project: the server's own, plus any provider
- * keys saved as the project's secrets, which win over the server's. A provider with no key of its
- * own goes through OpenRouter when an OpenRouter key is set (see resolveModel).
+ * May this organization's runs spend the server's own model keys? Always on local runs. On the
+ * hosted service only the organizations named in SILMAS_SHARED_KEY_ORGS (ids or names, or `*`) may;
+ * everyone else saves their own provider keys as project secrets.
  */
-export async function modelEnvFor(db: Db, kms: Kms | undefined, projectId: string, base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
-  if (!kms) return base;
+export async function serverKeysAllowed(db: Db, orgId: string, env: NodeJS.ProcessEnv = process.env): Promise<boolean> {
+  if (!hostedMode(env)) return true;
+  const list = (env.SILMAS_SHARED_KEY_ORGS ?? "")
+    .split(",")
+    .map((s) => s.trim().toLowerCase())
+    .filter(Boolean);
+  if (list.includes("*")) return true;
+  if (!list.length) return false;
+  const org = await db.query.orgs.findFirst({ where: eq(orgs.id, orgId) });
+  return !!org && (list.includes(org.id.toLowerCase()) || list.includes(org.name.toLowerCase()));
+}
+
+/**
+ * The environment models are resolved against for a project. The server's own keys are included
+ * only for organizations allowed to use them; provider keys saved as the project's secrets win over
+ * the server's, and a project key always goes straight to its provider (no gateway, no base URL
+ * override from the server's environment).
+ */
+export async function modelEnvFor(db: Db, kms: Kms | undefined, projectId: string, orgId: string, base: NodeJS.ProcessEnv = process.env): Promise<NodeJS.ProcessEnv> {
+  const env: NodeJS.ProcessEnv = { ...base };
+  if (!(await serverKeysAllowed(db, orgId, base))) for (const k of SERVER_MODEL_ENV) delete env[k];
+  if (!kms) return env;
   const rows = await db
     .select()
     .from(secrets)
     .where(and(eq(secrets.projectId, projectId), inArray(secrets.name, [...MODEL_KEY_NAMES])));
-  if (!rows.length) return base;
-  const env: NodeJS.ProcessEnv = { ...base };
-  for (const r of rows) env[r.name] = await openSecret(kms, r);
+  for (const r of rows) {
+    env[r.name] = await openSecret(kms, r);
+    delete env[BASE_URLS[r.name as keyof typeof BASE_URLS]];
+    delete env.AI_GATEWAY_API_KEY;
+  }
   return env;
 }
+
+/** True when `env` can reach at least one model provider. */
+export const hasModelKey = (env: NodeJS.ProcessEnv) => !!env.AI_GATEWAY_API_KEY || MODEL_KEY_NAMES.some((k) => !!env[k]);
 
 /** Plan agents that resolve models against `env`, or undefined to keep the default. */
 export function agentsWithEnv(env: NodeJS.ProcessEnv): (model: string) => PlanAgent | undefined {

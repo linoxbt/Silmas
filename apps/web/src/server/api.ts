@@ -1,6 +1,7 @@
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { z } from "zod";
 import {
+  assertPublicUrl,
   hashToken,
   newId,
   parseTask,
@@ -12,6 +13,7 @@ import {
   type TaskSpec,
 } from "@silmas/core";
 import {
+  admitRun,
   and,
   apiTokens,
   asc,
@@ -142,7 +144,11 @@ const PutTask = z.object({ project: z.string(), yaml: z.string().min(1) });
 const Feedback = z.object({ verdict: z.enum(["useful", "wrong"]), note: z.string().max(2000).optional() });
 const CreateWebhook = z.object({
   project: z.string(),
-  url: z.string().url().refine((u) => u.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)/.test(u), "webhook URLs must use https"),
+  url: z
+    .string()
+    .url()
+    .max(2000)
+    .refine((u) => u.startsWith("https://") || /^http:\/\/(localhost|127\.0\.0\.1)(:\d+)?(\/|$)/.test(u), "webhook URLs must use https"),
   events: z.array(z.enum(["run.completed", "run.failed"])).default(["run.completed"]),
   secret: z.string().min(16).optional(),
 });
@@ -198,6 +204,8 @@ export function createApi(deps: ApiDeps) {
         const b = await body(req, CreateRun);
         const project = await projectFor(deps, p, b.project);
         const kind: RunKind = b.mode === "pr" ? "pr" : b.ref === project.defaultBranch ? "baseline" : "manual";
+        const admit = await admitRun(db, project.orgId);
+        if (!admit.ok) throw new HttpError(429, "limit_reached", admit.reason);
         const [row] = await db
           .insert(runs)
           .values({
@@ -348,6 +356,10 @@ export function createApi(deps: ApiDeps) {
         const b = await body(req, CreateWebhook);
         const project = await projectFor(deps, p, b.project);
         if (!deps.kms) throw new HttpError(503, "kms_unavailable", "secret storage is not configured");
+        // https to a public host only on the hosted service; checked again at every delivery
+        await assertPublicUrl(b.url).catch((e: Error) => {
+          throw new HttpError(422, "invalid_webhook_url", e.message);
+        });
         const secret = b.secret ?? `whsec_${newId("x").slice(2)}${newId("y").slice(2)}`;
         const sealed = await sealSecret(deps.kms, secret);
         const [row] = await db

@@ -1,4 +1,4 @@
-import { hmacSha256, newId, openSecret, type Kms } from "@silmas/core";
+import { assertPublicUrl, hmacSha256, newId, openSecret, type Kms } from "@silmas/core";
 import { and, eq, webhookAttempts, webhookEndpoints, type Db } from "@silmas/db";
 import type { RunRow } from "./pipeline/context";
 
@@ -34,12 +34,25 @@ export async function deliverRunWebhooks(
     if (!ep.events.includes(payload.event)) continue;
     const secret = await openSecret(kms, { ciphertext: ep.secretCiphertext, dekWrapped: ep.dekWrapped });
     const body = JSON.stringify(payload);
+    // checked at delivery too: DNS can change after the endpoint was registered
+    if (!opts.fetchFn) {
+      const safe = await assertPublicUrl(ep.url).then(
+        () => true,
+        () => false,
+      );
+      if (!safe) {
+        await db.insert(webhookAttempts).values({ id: newId("wha"), endpointId: ep.id, runId: run.id, event: payload.event, attempt: 1, statusCode: null, nextRetryAt: null });
+        results.push({ endpointId: ep.id, ok: false, attempts: 1 });
+        continue;
+      }
+    }
     const max = opts.maxAttempts ?? 3;
     let ok = false;
     let status: number | undefined;
     let attempt = 0;
     while (!ok && attempt < max) {
       attempt++;
+      const ts = Math.floor(Date.now() / 1000);
       try {
         const res = await (opts.fetchFn ?? fetch)(ep.url, {
           method: "POST",
@@ -49,6 +62,9 @@ export async function deliverRunWebhooks(
             "x-silmas-event": payload.event,
             "x-silmas-delivery": newId("dlv"),
             "x-silmas-signature": hmacSha256(secret, body),
+            // replay protection: sign the timestamp with the body; receivers reject old timestamps
+            "x-silmas-timestamp": String(ts),
+            "x-silmas-signature-v2": hmacSha256(secret, `${ts}.${body}`),
           },
           body,
           signal: AbortSignal.timeout(opts.timeoutMs ?? 10_000),

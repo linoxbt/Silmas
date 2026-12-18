@@ -98,7 +98,8 @@ export function appManifest(baseUrl: string, name = "Silmas") {
     redirect_url: `${base}/api/github/app/created`,
     callback_urls: [`${base}/auth/github/callback`],
     request_oauth_on_install: true,
-    public: true,
+    // private by default: anyone who installs a public App can start runs on this deployment
+    public: process.env.SILMAS_APP_PUBLIC === "1",
     default_permissions: { checks: "write", contents: "read", pull_requests: "write", metadata: "read" },
     default_events: ["pull_request", "push", "check_run"],
   };

@@ -115,7 +115,7 @@ export class InstallationClient {
     return this.app.request<T>(method, path, this.auth, body, accept);
   }
 
-  createCheckRun(repo: string, p: { name: string; head_sha: string; status?: "queued" | "in_progress"; details_url?: string; external_id?: string; output?: CheckRunOutputPayload }) {
+  createCheckRun(repo: string, p: { name: string; head_sha: string; status?: "queued" | "in_progress" | "completed"; conclusion?: "neutral" | "skipped"; details_url?: string; external_id?: string; output?: CheckRunOutputPayload }) {
     return this.r<{ id: number }>("POST", `/repos/${repo}/check-runs`, { status: "in_progress", started_at: new Date().toISOString(), ...p });
   }
   updateCheckRun(repo: string, id: number, p: Record<string, unknown>) {

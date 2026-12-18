@@ -1,7 +1,7 @@
 import { readFile, readdir } from "node:fs/promises";
 import { join } from "node:path";
 import { insideRoot } from "./safety";
-import { parseConfig, type SilmasConfig } from "./config";
+import { LIMITS, parseConfig, type SilmasConfig } from "./config";
 import { parseTask, type TaskSpec } from "./task";
 
 export interface LoadedProject {
@@ -32,5 +32,6 @@ export async function loadProjectDir(root: string, configPath = ".silmas/silmas.
     tasks.push(task);
     taskYaml[task.id] = text;
   }
+  if (tasks.length > LIMITS.tasks) throw new Error(`${tasks.length} tasks found; a project may have at most ${LIMITS.tasks}`);
   return { root, config, tasks, taskYaml };
 }

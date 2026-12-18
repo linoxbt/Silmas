@@ -1,5 +1,5 @@
 import { access, readFile } from "node:fs/promises";
-import { agentsWithEnv, MODEL_KEY_NAMES, modelEnvFor } from "../model-keys";
+import { agentsWithEnv, hasModelKey, MODEL_KEY_NAMES, modelEnvFor } from "../model-keys";
 import { join } from "node:path";
 import {
   assertPublicUrl,
@@ -39,6 +39,9 @@ import {
   violations as violationsT,
   findings as findingsT,
   snapshots,
+  orgSpendLast24h,
+  runLimitsFromEnv,
+  type RunLimits,
 } from "@silmas/db";
 import {
   buildSnapshot,
@@ -64,7 +67,7 @@ import {
   type RunComparison,
   type TrialOutcome,
 } from "@silmas/analysis";
-import type { PlanAgent } from "@silmas/agents";
+import { isReferenceModel, type PlanAgent } from "@silmas/agents";
 import { evidenceFromTrial } from "../attribute";
 import { startLocalExecution, type LocalExecution } from "../local";
 import { type TrialResult } from "../trial";
@@ -101,8 +104,10 @@ export interface RunServices {
   concurrencyPerProvider?: number;
   /** called when the report is ready (GitHub check run, emails, webhooks) */
   onReport?: (run: RunRow, report: RunReport) => Promise<void>;
-  /** price per 1M tokens, by provider */
+  /** price per 1M tokens, by model id or provider (see priceOf) */
   prices?: Record<string, { input: number; output: number }>;
+  /** spending limits; defaults from the environment (see runLimitsFromEnv) */
+  limits?: RunLimits;
 }
 
 export interface RunReport {
@@ -111,13 +116,37 @@ export interface RunReport {
   findings: number;
 }
 
+/**
+ * USD per million tokens. Keys are full model ids or provider names; the most specific match wins,
+ * and a model id is also tried without a trailing version (anthropic/claude-haiku-5-5 → claude-haiku).
+ * Override with SILMAS_PRICES_JSON, e.g. {"anthropic/claude-haiku-5-5":{"input":1,"output":5}}.
+ */
 const DEFAULT_PRICES: Record<string, { input: number; output: number }> = {
   anthropic: { input: 3, output: 15 },
+  "anthropic/claude-haiku": { input: 1, output: 5 },
+  "anthropic/claude-opus": { input: 15, output: 75 },
   openai: { input: 2.5, output: 10 },
+  "openai/gpt-5.5-mini": { input: 0.25, output: 2 },
   google: { input: 1.25, output: 10 },
   openrouter: { input: 2.5, output: 10 },
   reference: { input: 0, output: 0 },
 };
+
+export function priceOf(model: string, prices: Record<string, { input: number; output: number }> | undefined, usage: { inputTokens: number; outputTokens: number }): number {
+  const table = { ...DEFAULT_PRICES, ...envPrices(), ...prices };
+  const name = model.startsWith("openrouter/") ? model.slice("openrouter/".length) : model;
+  const family = name.replace(/-\d+(?:[-.]\d+)*$/, "");
+  const p = table[name] ?? table[family] ?? table[providerOf(model)] ?? { input: 0, output: 0 };
+  return (usage.inputTokens * p.input + usage.outputTokens * p.output) / 1e6;
+}
+
+function envPrices(): Record<string, { input: number; output: number }> {
+  try {
+    return process.env.SILMAS_PRICES_JSON ? JSON.parse(process.env.SILMAS_PRICES_JSON) : {};
+  } catch {
+    return {};
+  }
+}
 
 type Ctx = StageContext & { services: RunServices };
 
@@ -354,12 +383,21 @@ async function trials(ctx: Ctx) {
     return limits.get(p)!;
   };
   const embedder = ctx.services.embedder ?? new HashingEmbedder();
-  const agentFor = ctx.services.agentFor ?? agentsWithEnv(await modelEnvFor(ctx.db, ctx.services.kms, ctx.run.projectId));
+  const modelEnv = ctx.services.agentFor ? undefined : await modelEnvFor(ctx.db, ctx.services.kms, ctx.run.projectId, ctx.run.orgId);
+  if (modelEnv && profiles.some((p) => !isReferenceModel(p.model)) && !hasModelKey(modelEnv))
+    throw new Error("no model provider key is available to this project: save OPENAI_API_KEY, ANTHROPIC_API_KEY, GEMINI_API_KEY or OPENROUTER_API_KEY as a project secret");
+  const agentFor = ctx.services.agentFor ?? agentsWithEnv(modelEnv!);
+  const budget = ctx.services.limits ?? runLimitsFromEnv();
+  // spend so far: this run's earlier attempts (a resumed run) and the organization's last 24 hours
+  const prior = (await ctx.db.query.runs.findFirst({ where: eq(runs.id, ctx.run.id), columns: { costUsd: true } }))?.costUsd ?? 0;
+  const orgPrior = budget.orgDailyBudgetUsd ? await orgSpendLast24h(ctx.db, ctx.run.orgId) : 0;
   let tokensIn = 0;
   let tokensOut = 0;
   let cost = 0;
   let count = 0;
   let skippedForTime = 0;
+  let skippedForBudget = 0;
+  const overBudget = () => (budget.runBudgetUsd > 0 && prior + cost >= budget.runBudgetUsd) || (budget.orgDailyBudgetUsd > 0 && orgPrior + cost >= budget.orgDailyBudgetUsd);
   const deadline = ctx.services.deadlineAt;
   const timeLeft = () => (deadline ? deadline - Date.now() : Infinity);
   try {
@@ -375,6 +413,10 @@ async function trials(ctx: Ctx) {
                 skippedForTime++;
                 return;
               }
+              if (overBudget()) {
+                skippedForBudget++;
+                return;
+              }
               let r: TrialResult | undefined;
               for (let attempt = 0; attempt < 4; attempt++) {
                 // providers refuse bursts (rate limits, credit held for requests in flight): wait 3s, 9s, 27s
@@ -384,27 +426,32 @@ async function trials(ctx: Ctx) {
                 r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
-              await persistTrial(ctx, r!, task, profile);
-              const price = (ctx.services.prices ?? DEFAULT_PRICES)[providerOf(profile.model)] ?? { input: 0, output: 0 };
+              const trialCost = priceOf(profile.model, ctx.services.prices, r!.usage);
+              // the trial, its spend and the run's running cost are written together, so a crash loses none
+              await persistTrial(ctx, r!, task, profile, trialCost);
               tokensIn += r!.usage.inputTokens;
               tokensOut += r!.usage.outputTokens;
-              cost += (r!.usage.inputTokens * price.input + r!.usage.outputTokens * price.output) / 1e6;
+              cost += trialCost;
               count++;
             }),
           );
         }
-    await Promise.all(jobs);
+    // one failing trial (a database error, say) must not abandon the others mid-flight
+    const settled = await Promise.allSettled(jobs);
+    const failed = settled.find((x): x is PromiseRejectedResult => x.status === "rejected");
+    if (failed) throw failed.reason;
   } finally {
     await exec.close();
   }
-  if (count) {
-    await ctx.db.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: count, tokens: tokensIn + tokensOut, costUsd: cost });
-    await ctx.db.update(runs).set({ costUsd: sql`${runs.costUsd} + ${cost}` }).where(eq(runs.id, ctx.run.id));
-  }
-  return { trials: count, resumedSkipped: done.size, skippedForTime, tokensIn, tokensOut, costUsd: cost };
+  if (skippedForBudget)
+    await ctx.db
+      .update(runs)
+      .set({ summary: sql`coalesce(${runs.summary}, '{}'::jsonb) || ${JSON.stringify({ budgetReached: true, skippedForBudget })}::jsonb` })
+      .where(eq(runs.id, ctx.run.id));
+  return { trials: count, resumedSkipped: done.size, skippedForTime, skippedForBudget, tokensIn, tokensOut, costUsd: cost };
 }
 
-async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: ProfileConfig) {
+async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: ProfileConfig, costUsd = 0) {
   const evidence = evidenceFromTrial(r, task, profile.model);
   const key = trialRecordKey(ctx.run.id, r.trialId);
   await ctx.blobs.put(
@@ -412,6 +459,10 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
     JSON.stringify({ transcript: r.transcript, exchanges: r.exchanges.map((x) => ({ ...x.exchange, violations: x.validation.violations, operationId: x.validation.operationId })), classification: r.classification, evidence }),
   );
   await ctx.db.transaction(async (tx) => {
+    if (costUsd || r.usage.inputTokens || r.usage.outputTokens) {
+      await tx.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: 1, tokens: r.usage.inputTokens + r.usage.outputTokens, costUsd });
+      await tx.update(runs).set({ costUsd: sql`${runs.costUsd} + ${costUsd}` }).where(eq(runs.id, ctx.run.id));
+    }
     await tx.insert(trialsT).values({
       id: r.trialId,
       orgId: ctx.run.orgId,

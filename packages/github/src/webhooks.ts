@@ -1,5 +1,5 @@
 import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
-import { and, eq, githubInstallations, inboundDeliveries, projects, runs, sql, type Db } from "@silmas/db";
+import { admitRun, and, eq, githubInstallations, inboundDeliveries, projects, runs, sql, type Db } from "@silmas/db";
 import type { GitHubApp, InstallationClient } from "./client";
 import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 import { CHECK_RUN_NAME } from "./checks";
@@ -232,6 +232,19 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
   if (s.kind === "pr" && !s.force && s.prNumber && config.triggers.pull_request?.paths?.length) {
     const files = await gh.listPullFiles(s.repo, s.prNumber);
     if (!files.some((f) => matchesAny(f.filename, config.triggers.pull_request!.paths))) return { status: 200, action: "no_matching_paths" };
+  }
+  // spending and concurrency limits: a PR still gets a visible, neutral check saying why it was skipped
+  const admit = await admitRun(deps.db, project.orgId);
+  if (!admit.ok) {
+    if (s.kind === "pr")
+      await gh.createCheckRun(s.repo, {
+        name: CHECK_RUN_NAME,
+        head_sha: s.headSha,
+        status: "completed",
+        conclusion: "neutral",
+        output: { title: "Skipped: usage limit reached", summary: `Silmas did not run on this commit: ${admit.reason}. Re-run this check later.` },
+      });
+    return { status: 200, action: "limit_reached" };
   }
   const runId = newId("run");
   const github: GitHubRunContext = { installationId: s.installationId, repo: s.repo, headSha: s.headSha, baseSha: s.baseSha };
