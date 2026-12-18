@@ -79,7 +79,7 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     const { orgId, project } = await seedProject(db);
     const blobs = new MemoryBlobStore();
     const broken = { plan: async () => { throw new Error("Anthropic API key is missing"); } };
-    const handlers = createStageHandlers({ source: directorySource(GOLDEN_ROOT), agentFor: () => broken });
+    const handlers = createStageHandlers({ source: directorySource(GOLDEN_ROOT), agentFor: () => broken, retryBaseMs: 0 });
     const deps = { db, blobs };
     const run = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "baseline", repeats: 1 });
     await executeRun(run.id, deps, handlers);
@@ -94,6 +94,24 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     const done = await executeRun(pr.id, deps, ok);
     expect(done.baselineRunId).not.toBe(run.id);
     expect((await db.query.runs.findFirst({ where: eq(runs.id, pr.id) }))!.conclusion).toBe("success");
+  }, 120_000);
+
+  it("a run where one model could not be reached is neutral, even when the other passed everything", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: new MemoryBlobStore() };
+    const broken = { plan: async () => { throw new Error("This request would exceed your available credits"); } };
+    const handlers = createStageHandlers({
+      source: directorySource(GOLDEN_ROOT, GOLDEN_ROOT),
+      modelOverride: offline,
+      agentFor: (model) => (model === "reference/beta" ? broken : undefined),
+      retryBaseMs: 0,
+    });
+    const run = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "baseline", repeats: 1 });
+    await executeRun(run.id, deps, handlers);
+    const final = (await db.query.runs.findFirst({ where: eq(runs.id, run.id) }))!;
+    expect(final.conclusion).toBe("neutral");
+    expect((final.summary as any).check.title).toMatch(/Could not evaluate/);
+    expect((final.summary as any).check.summary).toMatch(/available credits/);
   }, 120_000);
 });
 

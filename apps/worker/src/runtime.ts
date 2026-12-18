@@ -35,6 +35,16 @@ function kmsFromEnv(): Kms | undefined {
   }
 }
 
+/** SILMAS_CONCURRENCY_OPENAI=2 and the like: trials in flight for one provider. */
+export function providerConcurrency(env: NodeJS.ProcessEnv): Record<string, number> {
+  const out: Record<string, number> = {};
+  for (const [k, v] of Object.entries(env)) {
+    const m = /^SILMAS_CONCURRENCY_([A-Z0-9]+)$/.exec(k);
+    if (m && Number(v) > 0) out[m[1]!.toLowerCase()] = Number(v);
+  }
+  return out;
+}
+
 /** Model-backed services when keys are configured; deterministic local ones otherwise. */
 export function servicesFromEnv(): Omit<RunServices, "source"> {
   const embedModel = process.env.SILMAS_EMBEDDING_MODEL; // e.g. openai/text-embedding-3-small
@@ -45,6 +55,7 @@ export function servicesFromEnv(): Omit<RunServices, "source"> {
     embedder,
     explainer,
     concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 20),
+    concurrencyByProvider: providerConcurrency(process.env),
     offlineAgents: process.env.SILMAS_OFFLINE_AGENTS === "1",
   };
 }

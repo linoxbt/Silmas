@@ -87,6 +87,10 @@ export interface RunServices {
   modelOverride?: Record<string, string>;
   /** replace every profile's model with the deterministic reference agents (no model keys needed) */
   offlineAgents?: boolean;
+  /** trials in flight per provider, overriding concurrencyPerProvider (e.g. { openai: 2 }) */
+  concurrencyByProvider?: Record<string, number>;
+  /** first retry wait for a trial a provider refused; later waits triple. Default 1000 (3s, 9s, 27s). */
+  retryBaseMs?: number;
   /** max concurrent trials per provider (spec 11.1 queues) */
   concurrencyPerProvider?: number;
   /** called when the report is ready (GitHub check run, emails, webhooks) */
@@ -110,6 +114,8 @@ const DEFAULT_PRICES: Record<string, { input: number; output: number }> = {
 };
 
 type Ctx = StageContext & { services: RunServices };
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /* ------------------------------ helpers shared by stages ------------------------------ */
 
@@ -307,7 +313,7 @@ async function trials(ctx: Ctx) {
   const limits = new Map<string, ReturnType<typeof limiter>>();
   const lim = (model: string) => {
     const p = providerOf(model);
-    if (!limits.has(p)) limits.set(p, limiter(ctx.services.concurrencyPerProvider ?? 4));
+    if (!limits.has(p)) limits.set(p, limiter(ctx.services.concurrencyByProvider?.[p] ?? ctx.services.concurrencyPerProvider ?? 4));
     return limits.get(p)!;
   };
   const embedder = ctx.services.embedder ?? new HashingEmbedder();
@@ -325,7 +331,9 @@ async function trials(ctx: Ctx) {
           jobs.push(
             lim(profile.model)(async () => {
               let r: TrialResult | undefined;
-              for (let attempt = 0; attempt < 3; attempt++) {
+              for (let attempt = 0; attempt < 4; attempt++) {
+                // providers refuse bursts (rate limits, credit held for requests in flight): wait 3s, 9s, 27s
+                if (attempt) await sleep((ctx.services.retryBaseMs ?? 1000) * 3 ** attempt);
                 r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
@@ -536,14 +544,21 @@ async function report(ctx: Ctx) {
     gatingDisabledReason: run.trigger === "pull_request" && providers.size < 2 ? "the GitHub App needs at least two profiles on different providers before it can fail a pull request (A6)." : undefined,
   });
   // Runs that could not observe the agents (missing keys, provider outages, broken sandbox) must never read
-  // as "no regressions": above half ENV_ERROR the run is neutral, and such a baseline is never reused.
+  // as "no regressions": when above half of any one profile's trials are ENV_ERROR the run is neutral (a
+  // model that could not be reached says nothing about the docs), and such a baseline is never reused.
   const env = await ctx.db
-    .select({ verdict: trialsT.verdict, cause: trialsT.envErrorCause, detail: trialsT.primaryCause })
+    .select({ verdict: trialsT.verdict, cause: trialsT.envErrorCause, detail: trialsT.primaryCause, profileId: trialsT.profileId })
     .from(trialsT)
     .where(eq(trialsT.runId, run.id));
   const envErrors = env.filter((t) => t.verdict === "ENV_ERROR");
-  const envShare = env.length ? envErrors.length / env.length : 0;
-  const inconclusive = env.length > 0 && envShare > 0.5;
+  const byProfile = new Map<string, { all: number; env: number }>();
+  for (const t of env) {
+    const c = byProfile.get(t.profileId) ?? { all: 0, env: 0 };
+    c.all++;
+    if (t.verdict === "ENV_ERROR") c.env++;
+    byProfile.set(t.profileId, c);
+  }
+  const inconclusive = [...byProfile.values()].some((c) => c.env / c.all > 0.5);
   if (inconclusive) {
     const top = [...envErrors.reduce((m, t) => m.set(t.detail ?? t.cause ?? "unknown", (m.get(t.detail ?? t.cause ?? "unknown") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]!;
     check.conclusion = "neutral";
@@ -567,7 +582,7 @@ async function report(ctx: Ctx) {
     findings: clusters.length,
     check: { title: check.title, summary: check.summary, text: check.text, annotations: check.annotations.length },
     gating: config.gating,
-    envErrorShare: Math.round(envShare * 1000) / 1000,
+    envErrorShare: env.length ? Math.round((envErrors.length / env.length) * 1000) / 1000 : 0,
     inconclusive,
   };
   const [updated] = await ctx.db.update(runs).set({ conclusion, summary }).where(eq(runs.id, run.id)).returning();
