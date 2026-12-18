@@ -104,6 +104,7 @@ const DEFAULT_PRICES: Record<string, { input: number; output: number }> = {
   anthropic: { input: 3, output: 15 },
   openai: { input: 2.5, output: 10 },
   google: { input: 1.25, output: 10 },
+  openrouter: { input: 2.5, output: 10 },
   reference: { input: 0, output: 0 },
 };
 

@@ -19,10 +19,26 @@ export function geminiBaseUrl(env: NodeJS.ProcessEnv = process.env): string | un
   return b ? (/\/v1(beta)?$/.test(b) ? b : `${b}/v1beta`) : undefined;
 }
 
+/** OpenRouter speaks the OpenAI chat API at its own address; Netlify's gateway also injects it. */
+export function openrouterBaseUrl(env: NodeJS.ProcessEnv = process.env): string {
+  return env.OPENROUTER_BASE_URL?.trim().replace(/\/+$/, "") || "https://openrouter.ai/api/v1";
+}
+
+/** OpenRouter's name for a provider's model: Claude versions use a dot there (claude-sonnet-5.5). */
+export function openrouterModelId(provider: string, id: string): string {
+  return `${provider}/${provider === "anthropic" ? id.replace(/-(\d+)-(\d+)$/, "-$1.$2") : id}`;
+}
+
+function viaOpenRouter(env: NodeJS.ProcessEnv, modelId: string): any {
+  if (!env.OPENROUTER_API_KEY) throw new Error("OPENROUTER_API_KEY is not set");
+  return createOpenAI({ name: "openrouter", apiKey: env.OPENROUTER_API_KEY, baseURL: openrouterBaseUrl(env) }).chat(modelId);
+}
+
 /**
  * Resolve a profile's `provider/model-id` to an AI SDK model. With AI_GATEWAY_API_KEY set, the string
- * is passed to the AI Gateway; otherwise the provider's own SDK is used with its key. Model IDs are
- * pinned per baseline in configuration (spec 6.3), never hard-coded here.
+ * is passed to the AI Gateway; otherwise the provider's own SDK is used with its key, or OpenRouter
+ * when only OPENROUTER_API_KEY is set. Model IDs are pinned per baseline in configuration
+ * (spec 6.3), never hard-coded here.
  */
 export function resolveModel(model: string, env: NodeJS.ProcessEnv = process.env): any {
   const [provider, ...rest] = model.split("/");
@@ -30,11 +46,16 @@ export function resolveModel(model: string, env: NodeJS.ProcessEnv = process.env
   if (env.AI_GATEWAY_API_KEY) return model;
   switch (provider) {
     case "anthropic":
+      if (!env.ANTHROPIC_API_KEY && env.OPENROUTER_API_KEY) return viaOpenRouter(env, openrouterModelId(provider, id));
       return createAnthropic({ apiKey: env.ANTHROPIC_API_KEY, baseURL: anthropicBaseUrl(env) })(id);
     case "openai":
+      if (!env.OPENAI_API_KEY && env.OPENROUTER_API_KEY) return viaOpenRouter(env, openrouterModelId(provider, id));
       return createOpenAI({ apiKey: env.OPENAI_API_KEY, baseURL: openaiBaseUrl(env) }).responses(id);
     case "google":
       return createGoogleGenerativeAI({ apiKey: env.GEMINI_API_KEY, baseURL: geminiBaseUrl(env) })(id);
+    case "openrouter":
+      // openrouter/openai/gpt-5.5 sends "openai/gpt-5.5", OpenRouter's own name for the model
+      return viaOpenRouter(env, id);
     default:
       throw new Error(`unknown model provider "${provider}" in "${model}"`);
   }
