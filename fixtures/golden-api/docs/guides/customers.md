@@ -5,8 +5,7 @@ or create charges.
 
 ## Create a customer
 
-Send the customer's name and email to `POST /v1/customers`. The name goes in the `customer_name` field;
-both `customer_name` and `email` are required.
+Send the customer's `name` and `email` to `POST /v1/customers`. Both fields are required.
 
 ```ts
 const res = await fetch("https://api.acme.example/v1/customers", {
@@ -15,9 +14,9 @@ const res = await fetch("https://api.acme.example/v1/customers", {
     Authorization: `Bearer ${process.env.ACME_API_KEY}`,
     "Content-Type": "application/json",
   },
-  body: JSON.stringify({ customer_name: "Ada Lovelace", email: "ada@example.com" }),
+  body: JSON.stringify({ name: "Ada Lovelace", email: "ada@example.com" }),
 });
-const customer = await res.json(); // { id: "cus_...", customer_name, email, created }
+const customer = await res.json(); // { id: "cus_...", name, email, created }
 ```
 
 The response contains the new customer's `id`, which starts with `cus_`. Keep it: every other customer
