@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, eq, runs, seedProject, testDb } from "@silmas/db";
-import { createRun, failRunSetup } from "../src";
+import { createRun, failAbandonedRuns, failRunSetup, runDeadline } from "../src";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -24,6 +24,29 @@ describe("runs that cannot start", () => {
     const row = (await db.query.runs.findFirst({ where: eq(runs.id, run.id) }))!;
     expect(row.status).toBe("completed");
     expect(row.error).toBeNull();
+  });
+});
+
+describe("runs the host stopped", () => {
+  it("marks runs left running for over 20 minutes failed, and leaves recent ones alone", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: undefined as never };
+    const old = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const recent = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    await db.update(runs).set({ status: "running", createdAt: new Date(Date.now() - 30 * 60_000) }).where(eq(runs.id, old.id));
+    await db.update(runs).set({ status: "running" }).where(eq(runs.id, recent.id));
+    await failAbandonedRuns(db);
+    const a = (await db.query.runs.findFirst({ where: eq(runs.id, old.id) }))!;
+    const b = (await db.query.runs.findFirst({ where: eq(runs.id, recent.id) }))!;
+    expect(a.status).toBe("failed");
+    expect(a.error).toMatch(/time limit/);
+    expect(b.status).toBe("running");
+  });
+
+  it("gives runs on Netlify a 12 minute trial budget", () => {
+    expect(runDeadline({ NETLIFY: "true" }, 0)).toBe(12 * 60_000);
+    expect(runDeadline({ SILMAS_RUN_BUDGET_MS: "1000" }, 5)).toBe(1005);
+    expect(runDeadline({}, 0)).toBeUndefined();
   });
 });
 

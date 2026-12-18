@@ -113,6 +113,19 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     expect((final.summary as any).check.title).toMatch(/Could not evaluate/);
     expect((final.summary as any).check.summary).toMatch(/available credits/);
   }, 120_000);
+
+  it("a run out of time starts no more trials and reports that it could not evaluate", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: new MemoryBlobStore() };
+    const handlers = createStageHandlers({ source: directorySource(GOLDEN_ROOT, GOLDEN_ROOT), modelOverride: offline, deadlineAt: Date.now() - 1 });
+    const run = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "baseline", repeats: 1 });
+    await executeRun(run.id, deps, handlers);
+    const final = (await db.query.runs.findFirst({ where: eq(runs.id, run.id) }))!;
+    expect(final.status).toBe("completed");
+    expect(final.conclusion).toBe("neutral");
+    expect((final.summary as any).check.title).toMatch(/time limit/);
+    expect((final.summary as any).skippedForTime).toBeGreaterThan(0);
+  }, 120_000);
 });
 
 

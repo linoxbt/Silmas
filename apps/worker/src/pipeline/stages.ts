@@ -91,6 +91,8 @@ export interface RunServices {
   concurrencyByProvider?: Record<string, number>;
   /** first retry wait for a trial a provider refused; later waits triple. Default 1000 (3s, 9s, 27s). */
   retryBaseMs?: number;
+  /** epoch ms after which no new trial starts (hosts that stop long runs, such as Netlify's 15 minutes) */
+  deadlineAt?: number;
   /** max concurrent trials per provider (spec 11.1 queues) */
   concurrencyPerProvider?: number;
   /** called when the report is ready (GitHub check run, emails, webhooks) */
@@ -322,6 +324,9 @@ async function trials(ctx: Ctx) {
   let tokensOut = 0;
   let cost = 0;
   let count = 0;
+  let skippedForTime = 0;
+  const deadline = ctx.services.deadlineAt;
+  const timeLeft = () => (deadline ? deadline - Date.now() : Infinity);
   try {
     const jobs: Promise<void>[] = [];
     for (const task of project.tasks.filter((t) => selected.has(t.id)))
@@ -330,10 +335,17 @@ async function trials(ctx: Ctx) {
           if (done.has(`${task.id}|${profile.id}|${repeat}`)) continue;
           jobs.push(
             lim(profile.model)(async () => {
+              // past the run's time budget no new trial starts, so the run can still report before the host stops it
+              if (timeLeft() <= 0) {
+                skippedForTime++;
+                return;
+              }
               let r: TrialResult | undefined;
               for (let attempt = 0; attempt < 4; attempt++) {
                 // providers refuse bursts (rate limits, credit held for requests in flight): wait 3s, 9s, 27s
-                if (attempt) await sleep((ctx.services.retryBaseMs ?? 1000) * 3 ** attempt);
+                const wait = attempt ? (ctx.services.retryBaseMs ?? 1000) * 3 ** attempt : 0;
+                if (attempt && wait > timeLeft()) break;
+                if (wait) await sleep(wait);
                 r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
@@ -354,7 +366,7 @@ async function trials(ctx: Ctx) {
     await ctx.db.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: count, tokens: tokensIn + tokensOut, costUsd: cost });
     await ctx.db.update(runs).set({ costUsd: sql`${runs.costUsd} + ${cost}` }).where(eq(runs.id, ctx.run.id));
   }
-  return { trials: count, resumedSkipped: done.size, tokensIn, tokensOut, costUsd: cost };
+  return { trials: count, resumedSkipped: done.size, skippedForTime, tokensIn, tokensOut, costUsd: cost };
 }
 
 async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: ProfileConfig) {
@@ -558,8 +570,16 @@ async function report(ctx: Ctx) {
     if (t.verdict === "ENV_ERROR") c.env++;
     byProfile.set(t.profileId, c);
   }
-  const inconclusive = [...byProfile.values()].some((c) => c.env / c.all > 0.5);
-  if (inconclusive) {
+  const timing = (ctx.outputs.trials as { skippedForTime?: number; trials?: number } | undefined) ?? {};
+  const skippedForTime = timing.skippedForTime ?? 0;
+  const timedOut = skippedForTime > 0 && skippedForTime >= (timing.trials ?? 0);
+  const inconclusive = timedOut || [...byProfile.values()].some((c) => c.env / c.all > 0.5);
+  if (timedOut) {
+    check.conclusion = "neutral";
+    check.title = `Could not evaluate: ${skippedForTime} trials did not start within the run's time limit`;
+    check.summary = `Silmas ran out of time before most trials could start (providers were slow or refusing requests), so it reports nothing about the docs.`;
+    check.annotations = [];
+  } else if (inconclusive) {
     const top = [...envErrors.reduce((m, t) => m.set(t.detail ?? t.cause ?? "unknown", (m.get(t.detail ?? t.cause ?? "unknown") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]!;
     check.conclusion = "neutral";
     check.title = `Could not evaluate: ${envErrors.length}/${env.length} trials hit environment errors`;
@@ -570,6 +590,9 @@ async function report(ctx: Ctx) {
   if (noBaseline && !inconclusive) {
     if (check.conclusion === "failure") check.conclusion = "neutral";
     check.summary = `No baseline yet: ${noBaseline}. This run records how agents do with these docs; once it merges, later pull requests are compared with the default branch.\n\n${check.summary}`;
+  }
+  if (skippedForTime && !timedOut) {
+    check.summary = `Stopped early: ${skippedForTime} trials did not start within the run's time limit, so this report covers the trials that ran.\n\n${check.summary}`;
   }
   const conclusion = inconclusive ? "neutral" : run.kind === "baseline" ? "success" : check.conclusion;
   const summary = {
@@ -584,6 +607,7 @@ async function report(ctx: Ctx) {
     gating: config.gating,
     envErrorShare: env.length ? Math.round((envErrors.length / env.length) * 1000) / 1000 : 0,
     inconclusive,
+    skippedForTime,
   };
   const [updated] = await ctx.db.update(runs).set({ conclusion, summary }).where(eq(runs.id, run.id)).returning();
   await ctx.services.onReport?.(updated!, { check: { ...check, conclusion }, comparison: cmp, findings: clusters.length });

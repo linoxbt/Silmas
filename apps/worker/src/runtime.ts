@@ -1,4 +1,4 @@
-import { createBlobStore, LocalKms, type Kms } from "@silmas/core";
+import { createBlobStore, LocalKms, onNetlify, type Kms } from "@silmas/core";
 import { createDb } from "@silmas/db";
 import { AiSdkEmbedder, HashingEmbedder, type Embedder } from "@silmas/ingest";
 import { AiSdkExplainer, HeuristicExplainer, type Explainer } from "@silmas/analysis";
@@ -35,6 +35,15 @@ function kmsFromEnv(): Kms | undefined {
   }
 }
 
+/**
+ * When no new trial may start. Netlify stops a background function after 15 minutes, so runs there
+ * keep 12 for trials and leave the rest for analysis and the report. SILMAS_RUN_BUDGET_MS overrides.
+ */
+export function runDeadline(env: NodeJS.ProcessEnv = process.env, now = Date.now()): number | undefined {
+  const budget = Number(env.SILMAS_RUN_BUDGET_MS ?? (onNetlify(env) ? 12 * 60_000 : 0));
+  return budget > 0 ? now + budget : undefined;
+}
+
 /** SILMAS_CONCURRENCY_OPENAI=2 and the like: trials in flight for one provider. */
 export function providerConcurrency(env: NodeJS.ProcessEnv): Record<string, number> {
   const out: Record<string, number> = {};
@@ -66,6 +75,7 @@ export async function productionHandlers(d: PipelineDeps): Promise<StageHandlers
   const kms = kmsFromEnv();
   return createStageHandlers({
     ...servicesFromEnv(),
+    deadlineAt: runDeadline(),
     kms,
     source,
     onReport: async (run, report) => {
