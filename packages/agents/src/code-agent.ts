@@ -81,6 +81,7 @@ export class AiSdkCodeAgent implements CodeAgent {
       messages,
       tools: docsTools(input.docs),
       stopWhen: stepCountIs(input.maxToolSteps),
+      maxOutputTokens: 16384, // a whole program plus reasoning; bounded so credit reservations stay small
       abortSignal: AbortSignal.timeout(input.timeoutMs),
     } as any)) as any;
     const transcript: TranscriptEntry[] = [

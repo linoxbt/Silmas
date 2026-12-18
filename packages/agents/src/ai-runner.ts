@@ -3,6 +3,9 @@ import { z } from "zod";
 import { planUserPrompt, PLAN_SYSTEM_PROMPT } from "./prompts";
 import { RequestPlanSchema } from "./plan-schema";
 import { resolveModel } from "./models";
+
+/** Output budget per model call while planning. */
+export const PLAN_MAX_OUTPUT_TOKENS = 8192;
 import type { DocsToolset } from "./docs-tools";
 import type { PlanAgent, PlanAgentInput, PlanAgentResult, TranscriptEntry } from "./types";
 
@@ -28,6 +31,9 @@ export class AiSdkPlanAgent implements PlanAgent {
       prompt,
       tools,
       stopWhen: stepCountIs(input.maxToolSteps),
+      // A plan is a few hundred tokens; the cap leaves room for reasoning and keeps providers that
+      // reserve credit for the longest possible answer (OpenRouter) from refusing parallel trials.
+      maxOutputTokens: PLAN_MAX_OUTPUT_TOKENS,
       output: Output.object({ schema: RequestPlanSchema }),
       abortSignal: AbortSignal.timeout(input.timeoutMs),
     } as any);
