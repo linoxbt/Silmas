@@ -11,3 +11,4 @@ export * from "./github";
 export * from "./local-run";
 export * from "./golden-eval";
 export * from "./dispatch";
+export * from "./ai-check";

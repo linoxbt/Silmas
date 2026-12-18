@@ -7,9 +7,10 @@ import { fileURLToPath } from "node:url";
 
 const here = (p) => fileURLToPath(new URL(p, import.meta.url));
 
+for (const name of ["execute-run-background", "ai-check"])
 await build({
-  entryPoints: [here("../netlify/worker/execute-run-background.mts")],
-  outfile: here("../netlify/functions/execute-run-background.mjs"),
+  entryPoints: [here(`../netlify/worker/${name}.mts`)],
+  outfile: here(`../netlify/functions/${name}.mjs`),
   bundle: true,
   platform: "node",
   format: "esm",
@@ -19,4 +20,4 @@ await build({
   // No require/__filename/__dirname shim here: Netlify's packager bundles this file once more and
   // adds its own, and a second copy is a duplicate declaration that crashes the function on load.
 });
-console.log("bundled netlify/functions/execute-run-background.mjs");
+console.log("bundled the Netlify functions: execute-run-background, ai-check");
