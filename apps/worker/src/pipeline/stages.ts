@@ -1,4 +1,5 @@
 import { access } from "node:fs/promises";
+import { agentsWithEnv, modelEnvFor } from "../model-keys";
 import { join } from "node:path";
 import {
   loadProjectDir,
@@ -310,6 +311,7 @@ async function trials(ctx: Ctx) {
     return limits.get(p)!;
   };
   const embedder = ctx.services.embedder ?? new HashingEmbedder();
+  const agentFor = ctx.services.agentFor ?? agentsWithEnv(await modelEnvFor(ctx.db, ctx.services.kms, ctx.run.projectId));
   let tokensIn = 0;
   let tokensOut = 0;
   let cost = 0;
@@ -324,7 +326,7 @@ async function trials(ctx: Ctx) {
             lim(profile.model)(async () => {
               let r: TrialResult | undefined;
               for (let attempt = 0; attempt < 3; attempt++) {
-                r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: ctx.services.agentFor?.(profile.model) });
+                r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
               await persistTrial(ctx, r!, task, profile);

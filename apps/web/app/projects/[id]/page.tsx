@@ -166,6 +166,11 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
         Sandbox credentials, sealed with envelope encryption. Values are write-only: agents see a placeholder and the recorder swaps in the real
         value on the way out.
       </p>
+      <p className="sub">
+        Model keys go here too: save <span className="mono">OPENROUTER_API_KEY</span>, <span className="mono">OPENAI_API_KEY</span> or{" "}
+        <span className="mono">ANTHROPIC_API_KEY</span> and this project&apos;s agents run on it. A model with no key of its own goes through
+        OpenRouter.
+      </p>
       <div className="panel">
         {secrets.length > 0 && (
           <table>
