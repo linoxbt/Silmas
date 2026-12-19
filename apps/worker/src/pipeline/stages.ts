@@ -177,10 +177,22 @@ async function trustedConfig(ctx: Ctx, configPath: string): Promise<SilmasConfig
   }
 }
 
+/**
+ * Loaded snapshots per run. A run that fails or is handed to a fresh worker never reaches the report
+ * stage that clears its entry, so only the most recent few are kept in a long-lived process.
+ */
 const loaded = new Map<string, Promise<LoadedRun>>();
+const LOADED_MAX = 4;
 
 async function loadRun(ctx: Ctx): Promise<LoadedRun> {
   const key = `${ctx.run.id}`;
+  if (loaded.has(key)) {
+    // keep the most recently used run last, so eviction drops the oldest
+    const hit = loaded.get(key)!;
+    loaded.delete(key);
+    loaded.set(key, hit);
+  }
+  while (!loaded.has(key) && loaded.size >= LOADED_MAX) loaded.delete(loaded.keys().next().value!);
   if (!loaded.has(key))
     loaded.set(
       key,
@@ -736,29 +748,28 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
           chunkIds: e.chunkIds,
         })),
       );
-    for (const x of r.exchanges) {
-      const id = newId("exc");
-      await tx.insert(httpExchanges).values({
-        id,
-        trialId: r.trialId,
-        step: x.exchange.step,
-        method: x.exchange.request.method,
-        url: x.exchange.request.url,
-        operationId: x.validation.operationId ?? null,
-        responseStatus: x.exchange.response?.status ?? null,
-      });
-      if (x.validation.violations.length)
-        await tx.insert(violationsT).values(
-          x.validation.violations.map((v) => ({
-            id: newId("vio"),
-            exchangeId: id,
-            type: v.type,
-            pointer: v.pointer,
-            schemaPointer: v.schemaPointer ?? null,
-            detail: v.detail,
-          })),
-        );
-    }
+    // two inserts per trial, not two per request
+    const exchangeRows = r.exchanges.map((x) => ({
+      id: newId("exc"),
+      trialId: r.trialId,
+      step: x.exchange.step,
+      method: x.exchange.request.method,
+      url: x.exchange.request.url,
+      operationId: x.validation.operationId ?? null,
+      responseStatus: x.exchange.response?.status ?? null,
+    }));
+    if (exchangeRows.length) await tx.insert(httpExchanges).values(exchangeRows);
+    const violationRows = r.exchanges.flatMap((x, i) =>
+      x.validation.violations.map((v) => ({
+        id: newId("vio"),
+        exchangeId: exchangeRows[i]!.id,
+        type: v.type,
+        pointer: v.pointer,
+        schemaPointer: v.schemaPointer ?? null,
+        detail: v.detail,
+      })),
+    );
+    if (violationRows.length) await tx.insert(violationsT).values(violationRows);
     return true;
   });
 }

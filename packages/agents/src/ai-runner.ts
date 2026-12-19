@@ -27,7 +27,7 @@ export class AiSdkPlanAgent implements PlanAgent {
 
     const res = await generateText({
       model: this.modelFor(input.model),
-      system,
+      system: cachedInstructions(system),
       prompt,
       tools,
       stopWhen: stepCountIs(input.maxToolSteps),
@@ -48,6 +48,16 @@ export class AiSdkPlanAgent implements PlanAgent {
     const usage = (res as any).totalUsage ?? (res as any).usage ?? {};
     return { plan, usage: { inputTokens: usage.inputTokens ?? 0, outputTokens: usage.outputTokens ?? 0 }, transcript };
   }
+}
+
+/**
+ * The system prompt, marked for provider prompt caching. Every attempt of every task in a run sends the
+ * same instructions (and, in full-context runs, the whole docs set), so Claude can serve them from its
+ * cache at a tenth of the input price. OpenAI models (direct or through OpenRouter) cache long
+ * prefixes on their own; other providers ignore the hint.
+ */
+export function cachedInstructions(system: string) {
+  return { role: "system" as const, content: system, providerOptions: { anthropic: { cacheControl: { type: "ephemeral" as const } } } };
 }
 
 /** The docs tools a profile's retrieval condition allows (shared by Plan and Code mode). */

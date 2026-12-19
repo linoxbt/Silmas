@@ -1,4 +1,4 @@
-import { mkdtemp, mkdir, access, writeFile } from "node:fs/promises";
+import { mkdtemp, mkdir, access, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve, sep } from "node:path";
 import { gunzipSync } from "node:zlib";
@@ -13,11 +13,19 @@ export class GitHubTarballSource {
   constructor(
     private app: GitHubApp,
     private root?: string,
+    /** Checkouts kept on disk; older ones are deleted so a warm worker's disk doesn't fill up. */
+    private keep = 6,
   ) {}
 
   async checkout(installationId: number, repo: string, sha: string): Promise<string> {
     const key = `${repo}@${sha}`;
-    if (!this.dirs.has(key))
+    if (!this.dirs.has(key)) {
+      while (this.dirs.size >= this.keep) {
+        const [oldKey, oldDir] = this.dirs.entries().next().value!;
+        this.dirs.delete(oldKey);
+        // a temp checkout goes with its folder; a checkout under a fixed root keeps the root
+        void oldDir.then((d) => rm(this.root ? d : dirname(d), { recursive: true, force: true })).catch(() => {});
+      }
       this.dirs.set(
         key,
         (async () => {
@@ -30,11 +38,16 @@ export class GitHubTarballSource {
           await mkdir(dir, { recursive: true });
           const gh = await this.app.installation(installationId);
           const tgz = Buffer.from(await gh.tarball(repo, sha));
+          if (tgz.length > MAX_TARBALL_BYTES)
+            throw new Error(`${repo} is ${Math.round(tgz.length / 1e6)} MB compressed; Silmas checks out repositories up to ${MAX_TARBALL_BYTES / 1e6} MB`);
           await extract(tgz, dir);
           await writeFile(join(dir, ".silmas-complete"), "");
           return dir;
         })(),
       );
+      // a failed checkout must not stay cached
+      this.dirs.get(key)!.catch(() => this.dirs.delete(key));
+    }
     return this.dirs.get(key)!;
   }
 }
@@ -44,8 +57,19 @@ export class GitHubTarballSource {
  * not with the tar command, which serverless runtimes may not have. Handles ustar prefixes, pax and
  * GNU long names; skips links and anything that would land outside `dir`.
  */
+const MAX_TARBALL_BYTES = Number(process.env.SILMAS_MAX_REPO_MB ?? 100) * 1e6;
+/** Unpacked size limit, so a small archive can't expand into gigabytes in memory. */
+const MAX_UNPACKED_BYTES = MAX_TARBALL_BYTES * 8;
+
 export async function extract(tgz: Buffer, dir: string): Promise<void> {
-  const buf = gunzipSync(tgz);
+  let buf: Buffer;
+  try {
+    buf = gunzipSync(tgz, { maxOutputLength: MAX_UNPACKED_BYTES });
+  } catch (e) {
+    if ((e as { code?: string }).code === "ERR_BUFFER_TOO_LARGE")
+      throw new Error(`the repository unpacks to more than ${MAX_UNPACKED_BYTES / 1e6} MB, which is over Silmas's limit`);
+    throw e;
+  }
   const root = resolve(dir);
   const text = (b: Buffer) => {
     const end = b.indexOf(0);

@@ -86,18 +86,19 @@ export async function buildSnapshot(input: BuildSnapshotInput): Promise<BuiltSna
   // content-addressed bodies and embeddings: unchanged chunks are shared across snapshots
   const embeddings = new Map<string, number[]>();
   const missing: Chunk[] = [];
-  for (const c of chunks) {
+  // blob stores are remote on Netlify: overlap the round trips, a few at a time
+  await eachLimited(chunks, 16, async (c) => {
     await putContentAddressed(blobs, "chunks", c.text);
     const cached = await blobs.get(embeddingKey(embedder.id, c.contentHash));
     if (cached) embeddings.set(c.contentHash, JSON.parse(cached));
     else missing.push(c);
-  }
+  });
+  // keep the order embeddings are computed in stable, whatever order the lookups finished in
+  missing.sort((a, b) => chunks.indexOf(a) - chunks.indexOf(b));
   if (missing.length) {
     const vecs = await embedder.embed(missing.map((c) => `${c.headingPath.join(" > ")}\n${c.text}`));
-    for (let i = 0; i < missing.length; i++) {
-      embeddings.set(missing[i]!.contentHash, vecs[i]!);
-      await blobs.put(embeddingKey(embedder.id, missing[i]!.contentHash), JSON.stringify(vecs[i]));
-    }
+    missing.forEach((c, i) => embeddings.set(c.contentHash, vecs[i]!));
+    await eachLimited(missing, 16, (c, i) => blobs.put(embeddingKey(embedder.id, c.contentHash), JSON.stringify(vecs[i])));
   }
 
   const body = {
@@ -141,4 +142,16 @@ export async function openSnapshot(blobs: BlobStore, manifestKey: string): Promi
     if (e) embeddings.set(m.contentHash, JSON.parse(e));
   }
   return { manifest, manifestKey, chunks, embeddings, spec, index };
+}
+
+/** Run `fn` over `items`, at most `limit` at once. */
+async function eachLimited<T>(items: T[], limit: number, fn: (item: T, index: number) => Promise<unknown>): Promise<void> {
+  let next = 0;
+  const workers = Array.from({ length: Math.min(limit, items.length) }, async () => {
+    while (next < items.length) {
+      const i = next++;
+      await fn(items[i]!, i);
+    }
+  });
+  await Promise.all(workers);
 }

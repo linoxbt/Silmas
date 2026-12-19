@@ -9,6 +9,20 @@ export interface RetrievalEvent {
 }
 
 /**
+ * One search index per snapshot and embedder, shared by every trial of a run: building it tokenizes
+ * every chunk, and a run has hundreds of trials over the same snapshot. The snapshot is immutable,
+ * and the index goes when the snapshot does.
+ */
+const indexes = new WeakMap<BuiltSnapshot, Map<Embedder | undefined, SnapshotSearch>>();
+function searchFor(snap: BuiltSnapshot, embedder?: Embedder): SnapshotSearch {
+  let bySnap = indexes.get(snap);
+  if (!bySnap) indexes.set(snap, (bySnap = new Map()));
+  let s = bySnap.get(embedder);
+  if (!s) bySnap.set(embedder, (s = new SnapshotSearch(snap.chunks, snap.embeddings, embedder)));
+  return s;
+}
+
+/**
  * The docs tools agents get in every mode (spec 6.3). They serve only the immutable snapshot and log
  * every call with the chunk IDs returned: the retrieval log that attribution relies on.
  */
@@ -17,7 +31,7 @@ export class DocsToolset {
   private search: SnapshotSearch;
 
   constructor(private snap: BuiltSnapshot, readonly condition: RetrievalCondition, embedder?: Embedder) {
-    this.search = new SnapshotSearch(snap.chunks, snap.embeddings, embedder);
+    this.search = searchFor(snap, embedder);
   }
 
   get allowsDocs() {

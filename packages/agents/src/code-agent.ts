@@ -1,5 +1,5 @@
 import { generateText, stepCountIs } from "ai";
-import { docsTools, stepsTranscript } from "./ai-runner";
+import { cachedInstructions, docsTools, stepsTranscript } from "./ai-runner";
 import { resolveModel, isReferenceModel } from "./models";
 import { ReferencePlanAgent } from "./reference-agent";
 import type { PlanAgentInput, TranscriptEntry } from "./types";
@@ -77,7 +77,7 @@ export class AiSdkCodeAgent implements CodeAgent {
       : [{ role: "user", content: prompt }];
     const res = (await generateText({
       model: this.modelFor(input.model),
-      system,
+      system: cachedInstructions(system),
       messages,
       tools: docsTools(input.docs),
       stopWhen: stepCountIs(input.maxToolSteps),
