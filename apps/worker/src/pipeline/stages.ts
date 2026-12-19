@@ -26,6 +26,7 @@ import {
   eq,
   httpExchanges,
   inArray,
+  lt,
   regressions,
   retrievalEvents,
   runs,
@@ -869,6 +870,25 @@ async function defaultExplainer(ctx: Ctx, profiles: { model: string }[]): Promis
   }
 }
 
+/**
+ * Tasks that regressed in the previous completed run of the same pull request and no longer do: what a
+ * docs fix pushed to the PR repaired. Compared with the base branch such a task is simply "unchanged",
+ * which hides that the push fixed it.
+ */
+async function fixedSincePreviousPush(ctx: Ctx, run: RunRow, cmp: RunComparison): Promise<string[]> {
+  if (run.kind !== "pr" || run.prNumber == null) return [];
+  const [prev] = await ctx.db
+    .select({ id: runs.id })
+    .from(runs)
+    .where(and(eq(runs.projectId, run.projectId), eq(runs.prNumber, run.prNumber), eq(runs.status, "completed"), lt(runs.createdAt, run.createdAt)))
+    .orderBy(desc(runs.createdAt))
+    .limit(1);
+  if (!prev) return [];
+  const before = await ctx.db.select({ taskId: regressions.taskId, status: regressions.status }).from(regressions).where(eq(regressions.runId, prev.id));
+  const regressed = new Set(before.filter((r) => ["gating", "model_specific", "watch"].includes(r.status)).map((r) => r.taskId));
+  return cmp.tasks.filter((t) => regressed.has(t.taskId) && (t.status === "unchanged" || t.status === "improvement")).map((t) => t.taskId);
+}
+
 /** 6. attribute: explain gating, model-specific and new-failure-mode tasks (spec 6.6). */
 async function attribute(ctx: Ctx) {
   const { snapshot, profiles } = await loadRun(ctx);
@@ -1048,6 +1068,11 @@ async function report(ctx: Ctx) {
   if (skippedForTime && !timedOut) {
     check.summary = `Stopped early: ${skippedForTime} trials did not start within the run's time limit, so this report covers the trials that ran.\n\n${check.summary}`;
   }
+  const fixed = inconclusive ? [] : await fixedSincePreviousPush(ctx, run, cmp);
+  if (fixed.length) {
+    if (check.conclusion !== "failure") check.title = `${check.title}; ${fixed.length} ${fixed.length === 1 ? "task" : "tasks"} fixed since the last push`;
+    check.summary = `Fixed since the last push: ${fixed.join(", ")} regressed in the previous run of this pull request and now pass as on the base branch.\n\n${check.summary}`;
+  }
   const budgetReached = !!(run.summary as { budgetReached?: boolean } | null)?.budgetReached;
   if (budgetReached) check.summary = `Stopped early: the spending limit was reached, so this report covers the trials that ran.\n\n${check.summary}`;
   // a baseline is only reusable ("success") when every trial ran: a partial one would make later PRs look worse or better
@@ -1072,6 +1097,7 @@ async function report(ctx: Ctx) {
     inconclusive,
     skippedForTime,
     failures: await failureCounts(ctx, run.id),
+    fixedSinceLastPush: fixed,
   };
   const reportedAt = (run.summary as { reportedAt?: string } | null)?.reportedAt;
   const [updated] = await ctx.db

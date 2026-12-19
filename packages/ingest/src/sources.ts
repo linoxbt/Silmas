@@ -57,29 +57,59 @@ export async function loadRepoDocs(root: string, src: Extract<DocsSource, { type
 
 type Fetch = typeof fetch;
 
-/** llms.txt: fetch the index and follow linked Markdown pages (spec 6.1). */
+/**
+ * llms.txt: fetch the index and follow its linked pages (spec 6.1).
+ *  - An `llms-full.txt` URL is the whole documentation in one file, used as is.
+ *  - Links to .md/.mdx are fetched directly. A link on the docs' own host without that extension is
+ *    tried with ".md" appended (the llms.txt convention for a page's Markdown twin), else as plain text.
+ *  - An index that links to no pages falls back to the sibling llms-full.txt, when there is one.
+ */
 export async function loadLlmsTxt(url: string, fetchFn?: Fetch, limit = 300): Promise<DocPage[]> {
   // the URL comes from repository config: public https hosts only, with timeouts and size caps
   const index = await safeFetchText(url, { fetchFn });
+  if (/llms-full\.txt($|[?#])/.test(url)) return [{ url, mdx: false, content: index }];
+  const host = new URL(url).host;
   const links = [...index.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)]
     .map((m) => {
       try {
-        return new URL(m[1]!, url).toString();
+        return new URL(m[1]!, url);
       } catch {
-        return "";
+        return null;
       }
     })
-    .filter((u) => /\.mdx?($|[?#])/.test(u));
+    .filter((u): u is URL => !!u && /^https?:$/.test(u.protocol))
+    .filter((u) => /\.mdx?$/.test(u.pathname) || (u.host === host && !/\.[a-z0-9]{2,5}$/i.test(u.pathname)));
   const pages: DocPage[] = [{ url, mdx: false, content: index }];
   let total = index.length;
-  for (const link of [...new Set(links)].slice(0, limit)) {
-    if (total > 20_000_000) break;
+  const seen = new Set<string>();
+  for (const u of links) {
+    if (pages.length > limit || total > 20_000_000) break;
+    u.hash = "";
+    const key = u.toString();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    const direct = /\.mdx?$/.test(u.pathname);
+    const candidates = direct ? [key] : [`${key.replace(/\/$/, "")}.md`, key];
+    for (const c of candidates) {
+      try {
+        const content = await safeFetchText(c, { fetchFn, maxBytes: 2_000_000 });
+        // an HTML page is not documentation text; the Markdown twin is what agents read
+        if (!direct && /^\s*<(!doctype|html)/i.test(content)) continue;
+        total += content.length;
+        pages.push({ url: c, mdx: c.endsWith(".mdx"), content });
+        break;
+      } catch {
+        // a broken or refused link is left out
+      }
+    }
+  }
+  if (pages.length === 1) {
     try {
-      const content = await safeFetchText(link, { fetchFn, maxBytes: 2_000_000 });
-      total += content.length;
-      pages.push({ url: link, mdx: link.endsWith(".mdx"), content });
+      const fullUrl = new URL("llms-full.txt", url).toString();
+      const full = await safeFetchText(fullUrl, { fetchFn });
+      pages.push({ url: fullUrl, mdx: false, content: full });
     } catch {
-      // a broken or refused link is left out, as before for non-2xx pages
+      // no llms-full.txt: the index alone is the documentation
     }
   }
   return pages;

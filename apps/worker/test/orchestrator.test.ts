@@ -59,7 +59,16 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     // trials carry signatures and transcripts
     const ts = await db.select().from(trials).where(eq(trials.runId, run.id));
     expect(ts.every((t) => t.transcriptKey && (t.verdict === "PASS" || t.failureSignature))).toBe(true);
-  }, 240_000);
+
+    // M18: the author pushes the docs fix to the same PR; the report says what the push repaired
+    const fixedHandlers = createStageHandlers({ source: directorySource(GOLDEN_ROOT, GOLDEN_ROOT), modelOverride: offline, onReport: async (_run, r) => void reports.push(r) });
+    const next = await createRun(deps, { orgId, projectId: project.id, trigger: "pull_request", kind: "pr", repeats: 2, prNumber: 7, headSha: "head2", baseSha: "base1" });
+    const fixedRun = await executeRun(next.id, deps, fixedHandlers);
+    expect(fixedRun.conclusion).toBe("success");
+    const fixedSummary = (await db.query.runs.findFirst({ where: eq(runs.id, next.id) }))!.summary as any;
+    expect(fixedSummary.fixedSinceLastPush.sort()).toEqual(["create-customer", "create-customer-attach-card", "get-customer", "new-customer-first-charge"]);
+    expect(reports.at(-1)!.check.title).toContain("4 tasks fixed since the last push");
+  }, 360_000);
 
   it("a second PR reuses the existing baseline and passes on clean docs", async () => {
     const { orgId, project } = await seedProject(db);
