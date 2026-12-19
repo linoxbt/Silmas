@@ -47,6 +47,17 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
         ))}
       </div>
       {run.error && <p className="error mono">{run.error}</p>}
+      {run.status === "completed" && run.conclusion === "neutral" && summary.check?.summary && (
+        // a run that could not judge the docs says why (out of credit, no keys, out of time) and what to do
+        <div className="notice">
+          {String(summary.check.summary)
+            .split(/\n\n+/)
+            .slice(0, 4)
+            .map((para: string, i: number) => (
+              <p key={i}>{para}</p>
+            ))}
+        </div>
+      )}
 
       <div className="stats">
         <div className="panel stat">

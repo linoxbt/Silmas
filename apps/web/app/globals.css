@@ -400,3 +400,5 @@ button.quiet:hover { background: #dcd8cd; }
   .new-project, .form-row { grid-template-columns: minmax(0, 1fr); }
   .project-form { padding: 20px 18px 18px; }
 }
+.notice p { margin: 0 0 8px; }
+.notice p:last-child { margin-bottom: 0; }
