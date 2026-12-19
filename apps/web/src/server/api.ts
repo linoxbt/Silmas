@@ -3,6 +3,7 @@ import { z } from "zod";
 import {
   assertPublicUrl,
   hashToken,
+  purposeKey,
   newId,
   parseTask,
   sealSecret,
@@ -15,6 +16,9 @@ import {
 import {
   admitRun,
   and,
+  cancelRun,
+  lt,
+  retryRun,
   apiTokens,
   asc,
   desc,
@@ -113,13 +117,13 @@ async function latestSnapshot(deps: ApiDeps, projectId: string) {
 
 export function signBlobUrl(deps: Pick<ApiDeps, "urlSigningKey" | "baseUrl" | "now">, key: string, ttlSeconds = 900) {
   const exp = Math.floor((deps.now?.() ?? Date.now()) / 1000) + ttlSeconds;
-  const sig = createHmac("sha256", deps.urlSigningKey).update(`${key}\n${exp}`).digest("hex");
+  const sig = createHmac("sha256", purposeKey(deps.urlSigningKey, "blob")).update(`${key}\n${exp}`).digest("hex");
   return `${deps.baseUrl.replace(/\/$/, "")}/v1/blobs/${key.split("/").map(encodeURIComponent).join("/")}?exp=${exp}&sig=${sig}`;
 }
 
 function verifyBlobSignature(deps: ApiDeps, key: string, exp: string | null, sig: string | null) {
   if (!exp || !sig || Number(exp) * 1000 < (deps.now?.() ?? Date.now())) return false;
-  const want = Buffer.from(createHmac("sha256", deps.urlSigningKey).update(`${key}\n${exp}`).digest("hex"));
+  const want = Buffer.from(createHmac("sha256", purposeKey(deps.urlSigningKey, "blob")).update(`${key}\n${exp}`).digest("hex"));
   const got = Buffer.from(sig);
   return want.length === got.length && timingSafeEqual(want, got);
 }
@@ -227,6 +231,47 @@ export function createApi(deps: ApiDeps) {
       "GET",
       /^\/v1\/runs\/([^/]+)$/,
       async (_req, p, [id]) => json(200, runView(await runFor(p, id!))),
+    ],
+    [
+      "GET",
+      /^\/v1\/runs$/,
+      async (_req, p, _m, url) => {
+        const ref = url.searchParams.get("project") ?? p.projectId;
+        if (!ref) throw new HttpError(422, "invalid_request", "project is required");
+        const project = await projectFor(deps, p, ref);
+        const limit = Math.min(100, Math.max(1, Number(url.searchParams.get("limit") ?? 20) || 20));
+        const before = url.searchParams.get("before");
+        const rows = await db
+          .select()
+          .from(runs)
+          .where(and(eq(runs.projectId, project.id), before ? lt(runs.createdAt, new Date(before)) : undefined))
+          .orderBy(desc(runs.createdAt))
+          .limit(limit);
+        return json(200, { data: rows.map(runView), next_before: rows.length === limit ? rows.at(-1)!.createdAt.toISOString() : null });
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/runs\/([^/]+)\/cancel$/,
+      async (_req, p, [id]) => {
+        const run = await runFor(p, id!);
+        const row = await cancelRun(db, run.id);
+        if (!row) throw new HttpError(409, "not_cancellable", `run is ${run.status}`);
+        return json(200, runView(row));
+      },
+    ],
+    [
+      "POST",
+      /^\/v1\/runs\/([^/]+)\/retry$/,
+      async (_req, p, [id]) => {
+        const run = await runFor(p, id!);
+        const admit = await admitRun(db, run.orgId);
+        if (!admit.ok) throw new HttpError(429, "limit_reached", admit.reason);
+        const row = await retryRun(db, run.id);
+        if (!row) throw new HttpError(409, "not_retryable", `only failed runs can be retried; this one is ${run.status}`);
+        await deps.enqueueRun(row.id);
+        return json(202, runView(row));
+      },
     ],
     [
       "GET",

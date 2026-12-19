@@ -2,7 +2,7 @@ import { randomBytes } from "node:crypto";
 import { createBlobStore, LocalKms, onNetlify, type Kms } from "@silmas/core";
 import { createDb, type Db } from "@silmas/db";
 import { createApi, type ApiDeps } from "./api";
-import { runDispatchSignature } from "./dispatch";
+import { signDispatch } from "./dispatch";
 
 /**
  * Process-wide dependencies for the Next.js app (spec 14). Runs are queued on Trigger.dev when
@@ -37,7 +37,7 @@ async function enqueueRun(runId: string) {
     const res = await fetch(`${baseUrl()}/.netlify/functions/execute-run-background`, {
       method: "POST",
       headers: { "content-type": "application/json" },
-      body: JSON.stringify({ runId, sig: runDispatchSignature(process.env.SILMAS_URL_SIGNING_KEY, runId) }),
+      body: JSON.stringify(signDispatch(process.env.SILMAS_URL_SIGNING_KEY, runId)),
     });
     if (!res.ok) throw new Error(`could not start run ${runId}: background function answered ${res.status}`);
     return;

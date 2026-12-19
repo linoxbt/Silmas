@@ -72,7 +72,7 @@ import { evidenceFromTrial } from "../attribute";
 import { startLocalExecution, type LocalExecution } from "../local";
 import { type TrialResult } from "../trial";
 import { assertCodeModeAllowed, runTrial } from "../code-trial";
-import { executeRun } from "./execute";
+import { ContinueLater, executeRun, MAX_CONTINUATIONS } from "./execute";
 import { handlersFrom, type PipelineDeps, type RunRow, type StageContext, type StageHandlers } from "./context";
 
 /** Where a ref's files come from: a local directory, a git checkout or a GitHub tarball. */
@@ -409,10 +409,12 @@ async function trials(ctx: Ctx) {
           jobs.push(
             lim(profile.model)(async () => {
               // past the run's time budget no new trial starts, so the run can still report before the host stops it
-              if (timeLeft() <= 0) {
+              // a trial needs time to finish before the host stops the worker: none starts in the last 30 s
+              if (timeLeft() <= 30_000) {
                 skippedForTime++;
                 return;
               }
+              if (ctx.shouldStop?.()) return;
               if (overBudget()) {
                 skippedForBudget++;
                 return;
@@ -423,12 +425,15 @@ async function trials(ctx: Ctx) {
                 const wait = attempt ? (ctx.services.retryBaseMs ?? 1000) * 3 ** attempt : 0;
                 if (attempt && wait > timeLeft()) break;
                 if (wait) await sleep(wait);
-                r = await runTrial({ task, profile, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
+                // a trial in flight can't outlive the worker: cap its timeout to the time left
+                const capS = Math.floor((timeLeft() - 15_000) / 1000);
+                const bounded = capS < (profile.timeout_s ?? 120) ? { ...profile, timeout_s: Math.max(10, capS) } : profile;
+                r = await runTrial({ task, profile: bounded, repeat, snapshot, recorder: exec.recorder, target: exec.target, embedder, agent: agentFor(profile.model) });
                 if (r.classification.verdict !== "ENV_ERROR") break;
               }
               const trialCost = priceOf(profile.model, ctx.services.prices, r!.usage);
               // the trial, its spend and the run's running cost are written together, so a crash loses none
-              await persistTrial(ctx, r!, task, profile, trialCost);
+              if (!(await persistTrial(ctx, r!, task, profile, trialCost))) return;
               tokensIn += r!.usage.inputTokens;
               tokensOut += r!.usage.outputTokens;
               cost += trialCost;
@@ -443,6 +448,9 @@ async function trials(ctx: Ctx) {
   } finally {
     await exec.close();
   }
+  // out of time with trials left: hand the run to a fresh worker, which resumes where this one stopped
+  if (skippedForTime && ctx.continueRun && ctx.run.continuations < MAX_CONTINUATIONS)
+    throw new ContinueLater(`${skippedForTime} trials left when this worker's time ran out`);
   if (skippedForBudget)
     await ctx.db
       .update(runs)
@@ -458,12 +466,10 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
     key,
     JSON.stringify({ transcript: r.transcript, exchanges: r.exchanges.map((x) => ({ ...x.exchange, violations: x.validation.violations, operationId: x.validation.operationId })), classification: r.classification, evidence }),
   );
-  await ctx.db.transaction(async (tx) => {
-    if (costUsd || r.usage.inputTokens || r.usage.outputTokens) {
-      await tx.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: 1, tokens: r.usage.inputTokens + r.usage.outputTokens, costUsd });
-      await tx.update(runs).set({ costUsd: sql`${runs.costUsd} + ${costUsd}` }).where(eq(runs.id, ctx.run.id));
-    }
-    await tx.insert(trialsT).values({
+  return ctx.db.transaction(async (tx) => {
+    const inserted = await tx
+      .insert(trialsT)
+      .values({
       id: r.trialId,
       orgId: ctx.run.orgId,
       runId: ctx.run.id,
@@ -479,7 +485,15 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
       tokensOut: r.usage.outputTokens,
       latencyMs: r.latencyMs,
       transcriptKey: key,
-    });
+    })
+      // a worker that lost its lease may still finish a trial the new one already wrote: keep the first
+      .onConflictDoNothing()
+      .returning({ id: trialsT.id });
+    if (!inserted.length) return false;
+    if (costUsd || r.usage.inputTokens || r.usage.outputTokens) {
+      await tx.insert(usageEvents).values({ id: newId("use"), orgId: ctx.run.orgId, runId: ctx.run.id, trials: 1, tokens: r.usage.inputTokens + r.usage.outputTokens, costUsd });
+      await tx.update(runs).set({ costUsd: sql`${runs.costUsd} + ${costUsd}` }).where(eq(runs.id, ctx.run.id));
+    }
     if (r.retrieval.length)
       await tx.insert(retrievalEvents).values(r.retrieval.map((e) => ({ trialId: r.trialId, seq: e.seq, tool: e.tool, query: e.query, chunkIds: e.chunkIds })));
     for (const x of r.exchanges) {
@@ -496,6 +510,7 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
       if (x.validation.violations.length)
         await tx.insert(violationsT).values(x.validation.violations.map((v) => ({ id: newId("vio"), exchangeId: id, type: v.type, pointer: v.pointer, schemaPointer: v.schemaPointer ?? null, detail: v.detail })));
     }
+    return true;
   });
 }
 

@@ -2,7 +2,7 @@ import { afterAll, describe, expect, it } from "vitest";
 import { eq } from "@silmas/db";
 import { MemoryBlobStore, STAGES } from "@silmas/core";
 import { closeDb, runStages, runs, seedProject, testDb } from "@silmas/db";
-import { createRun, executeRun, handlersFrom } from "../src";
+import { createRun, executeRun, handlersFrom, retryRun } from "../src";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -45,6 +45,9 @@ describe("phase 0 exit: run moves through empty stages", () => {
     expect(failed!.status).toBe("failed");
     expect(failed!.error).toBe("verify: transient");
 
+    // a failed run is not re-executed by accident; retrying it resumes from the failed stage
+    expect((await executeRun(run.id, deps, handlers)).status).toBe("failed");
+    expect((await retryRun(db, run.id))!.finishedAt).toBeNull();
     const done = await executeRun(run.id, deps, handlers);
     expect(done.status).toBe("completed");
     expect(calls).toMatchObject({ ingest: 1, select: 1, trials: 1, verify: 2, report: 1 });

@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
 import { closeDb, eq, runs, seedProject, testDb } from "@silmas/db";
-import { createRun, failAbandonedRuns, failRunSetup, runDeadline } from "../src";
+import { createRun, failAbandonedRuns, failRunSetup, runDeadline, sweepRuns } from "../src";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -28,6 +28,42 @@ describe("runs that cannot start", () => {
 });
 
 describe("runs the host stopped", () => {
+  it("resumes a running run whose worker's lease lapsed, and fails it once it has been handed on too often", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: undefined as never };
+    const lapsed = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const alive = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const spent = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const past = new Date(Date.now() - 10 * 60_000);
+    await db.update(runs).set({ status: "running", leaseOwner: "w1", leaseUntil: past }).where(eq(runs.id, lapsed.id));
+    await db.update(runs).set({ status: "running", leaseOwner: "w2", leaseUntil: new Date(Date.now() + 60_000) }).where(eq(runs.id, alive.id));
+    await db.update(runs).set({ status: "running", leaseOwner: "w3", leaseUntil: past, continuations: 6 }).where(eq(runs.id, spent.id));
+    const dispatched: string[] = [];
+    await sweepRuns(db, { dispatch: async (id) => void dispatched.push(id) });
+    const get = async (id: string) => (await db.query.runs.findFirst({ where: eq(runs.id, id) }))!;
+    expect((await get(lapsed.id)).status).toBe("queued");
+    expect((await get(lapsed.id)).continuations).toBe(1);
+    expect((await get(alive.id)).status).toBe("running");
+    expect((await get(spent.id)).status).toBe("failed");
+    expect(dispatched).toContain(lapsed.id);
+    expect(dispatched).not.toContain(alive.id);
+  });
+
+  it("re-dispatches queued runs nobody picked up, and fails ones that never started within an hour", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: undefined as never };
+    const stuck = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const ancient = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const fresh = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    await db.update(runs).set({ createdAt: new Date(Date.now() - 5 * 60_000) }).where(eq(runs.id, stuck.id));
+    await db.update(runs).set({ createdAt: new Date(Date.now() - 2 * 60 * 60_000) }).where(eq(runs.id, ancient.id));
+    const dispatched: string[] = [];
+    await sweepRuns(db, { dispatch: async (id) => void dispatched.push(id) });
+    expect(dispatched).toContain(stuck.id);
+    expect(dispatched).not.toContain(fresh.id);
+    expect((await db.query.runs.findFirst({ where: eq(runs.id, ancient.id) }))!.status).toBe("failed");
+  });
+
   it("marks runs left running for over 20 minutes failed, and leaves recent ones alone", async () => {
     const { orgId, project } = await seedProject(db);
     const deps = { db, blobs: undefined as never };

@@ -5,7 +5,9 @@
 # Netlify UI or CLI, never here: values in this file are build-only and committed.
 [build]
   base = "apps/web"
-  command = "if [ -n \"$DATABASE_URL\" ]; then pnpm --filter @silmas/db migrate; fi && pnpm run build"
+  # migrations only from production builds: a deploy preview or branch build must never change the
+  # production schema before its code is live (give previews their own DATABASE_URL to test them)
+  command = "if [ -n \"$DATABASE_URL\" ] && [ \"$CONTEXT\" = \"production\" ]; then pnpm --filter @silmas/db migrate; fi && pnpm run build"
   publish = ".next"
 
 [build.environment]
@@ -14,6 +16,10 @@
 
 [functions]
   node_bundler = "esbuild"
+
+# Recovers runs whose worker died and re-dispatches runs nobody picked up (apps/web/netlify/worker).
+[functions."sweep-runs"]
+  schedule = "*/10 * * * *"
 
 # Next.js runtime. Netlify only adds it on its own for sites set up through its UI; this site was
 # created through the API, so it is declared here. No version pin: Netlify installs the current one.

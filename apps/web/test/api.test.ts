@@ -96,3 +96,33 @@ describe("phase 7: REST API v1", () => {
     void project;
   }, 120_000);
 });
+
+describe("audit M17: listing, cancelling and retrying runs", () => {
+  it("lists a project's runs newest first, cancels queued runs and retries failed ones", async () => {
+    const { orgId } = await seedProject(db, "control");
+    const { runs } = await import("@silmas/db");
+    const queued: string[] = [];
+    const api = createApi({ db, blobs: new MemoryBlobStore(), enqueueRun: async (id) => void queued.push(id), urlSigningKey: "k", baseUrl: "https://silmas.test" });
+    const token = await issueApiToken(db, orgId);
+    const call = (method: string, path: string, body?: unknown) =>
+      api(new Request(`https://silmas.test${path}`, { method, headers: { authorization: `Bearer ${token}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }));
+
+    const a = await (await call("POST", "/v1/runs", { project: "control", ref: "main" })).json();
+    const b = await (await call("POST", "/v1/runs", { project: "control", ref: "feature" })).json();
+    const list = await (await call("GET", "/v1/runs?project=control&limit=1")).json();
+    expect(list.data.map((r: { id: string }) => r.id)).toEqual([b.id]);
+    expect(list.next_before).toBeTruthy();
+
+    const cancelled = await call("POST", `/v1/runs/${a.id}/cancel`);
+    expect(cancelled.status).toBe(200);
+    expect((await cancelled.json()).status).toBe("cancelled");
+    expect((await call("POST", `/v1/runs/${a.id}/cancel`)).status).toBe(409);
+
+    expect((await call("POST", `/v1/runs/${b.id}/retry`)).status).toBe(409);
+    await db.update(runs).set({ status: "failed", error: "trials: boom", finishedAt: new Date() }).where(eq(runs.id, b.id));
+    const retried = await call("POST", `/v1/runs/${b.id}/retry`);
+    expect(retried.status).toBe(202);
+    expect(await retried.json()).toMatchObject({ status: "queued" });
+    expect(queued.at(-1)).toBe(b.id);
+  });
+});

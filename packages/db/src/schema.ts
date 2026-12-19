@@ -198,8 +198,15 @@ export const runs = pgTable(
     error: text("error"),
     createdAt: created(),
     finishedAt: ts("finished_at"),
+    /** the worker invocation executing the run; only it may run stages until leaseUntil passes */
+    leaseOwner: text("lease_owner"),
+    leaseUntil: ts("lease_until"),
+    /** last sign of life from the worker; runs with none for a while are abandoned */
+    heartbeatAt: ts("heartbeat_at"),
+    /** times the run was handed to a fresh worker after hitting the host's time limit */
+    continuations: integer("continuations").notNull().default(0),
   },
-  (t) => [index("runs_project_created").on(t.projectId, t.createdAt)],
+  (t) => [index("runs_project_created").on(t.projectId, t.createdAt), index("runs_org_status").on(t.orgId, t.status), index("runs_status_heartbeat").on(t.status, t.heartbeatAt)],
 );
 
 /** Durable stage log: every stage records start, finish and output so it can be retried or replayed. */
@@ -239,7 +246,7 @@ export const trials = pgTable(
     reusedFromTrialId: text("reused_from_trial_id"),
     createdAt: created(),
   },
-  (t) => [index("trials_run_task_profile").on(t.runId, t.taskId, t.profileId)],
+  (t) => [index("trials_run_task_profile").on(t.runId, t.taskId, t.profileId), uniqueIndex("trials_run_task_profile_repeat").on(t.runId, t.taskId, t.profileId, t.repeat)],
 );
 
 export const retrievalEvents = pgTable(
@@ -325,7 +332,7 @@ export const findings = pgTable("findings", {
   gating: boolean("gating").notNull().default(false),
   counts: jsonb("counts").$type<Record<string, { failed: number; total: number }>>().notNull().default({}),
   evidence: jsonb("evidence").$type<Record<string, unknown>>().notNull().default({}),
-});
+}, (t) => [index("findings_run").on(t.runId)]);
 
 export const feedback = pgTable("feedback", {
   id: text("id").primaryKey(),
@@ -334,7 +341,7 @@ export const feedback = pgTable("feedback", {
   verdict: text("verdict").notNull(), // useful | wrong
   note: text("note"),
   createdAt: created(),
-});
+}, (t) => [index("feedback_finding").on(t.findingId)]);
 
 // ---------- secrets, tokens, metering ----------
 export const secrets = pgTable(
@@ -372,7 +379,7 @@ export const usageEvents = pgTable("usage_events", {
   sandboxSeconds: doublePrecision("sandbox_seconds").notNull().default(0),
   costUsd: doublePrecision("cost_usd").notNull(),
   createdAt: created(),
-});
+}, (t) => [index("usage_org_created").on(t.orgId, t.createdAt)]);
 
 // ---------- webhooks (A7) ----------
 export const inboundDeliveries = pgTable("inbound_deliveries", {
