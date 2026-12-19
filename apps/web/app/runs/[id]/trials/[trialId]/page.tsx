@@ -9,7 +9,7 @@ export const dynamic = "force-dynamic";
 
 interface StoredTrial {
   transcript: { role: string; content: string; tool?: string; args?: unknown }[];
-  exchanges: { step?: number; request: { method: string; url: string; headers: [string, string][]; body: string | null }; response?: { status: number; body: string | null }; violations: { type: string; pointer?: string; detail: string }[]; operationId?: string }[];
+  exchanges: { step?: number; request: { method: string; url: string; headers: [string, string][]; body: string | null }; response?: { status: number; body: string | null }; violations: { type: string; pointer?: string; detail: string }[]; operationId?: string; responseIssues?: { status: number; pointer: string; detail: string }[] }[];
   classification: { verdict: string; primaryCause?: string; signature?: string | null };
 }
 
@@ -71,6 +71,11 @@ export default async function TrialPage({ params }: { params: Promise<{ id: stri
               {x.violations.map((v, j) => (
                 <p key={j} className="error mono">
                   {v.type} {v.pointer ?? ""}: {v.detail}
+                </p>
+              ))}
+              {x.responseIssues?.map((v, j) => (
+                <p key={`r${j}`} className="mono" style={{ color: "var(--muted)" }}>
+                  The sandbox's response differs from the spec at {v.pointer}: {v.detail}
                 </p>
               ))}
             </div>

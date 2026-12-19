@@ -1,6 +1,6 @@
-import { hostedMode, lastDue, LocalKms, newId, onNetlify, signDispatch, type Kms } from "@silmas/core";
+import { hostedMode, lastDue, LocalKms, newId, onNetlify, signDispatch, type BlobStore, type Kms } from "@silmas/core";
 import { deliverRunWebhooks } from "./notify";
-import { admitRun, and, eq, gt, gte, inArray, isNotNull, isNull, lt, not, or, projects, runs, sql, type Db } from "@silmas/db";
+import { admitRun, and, eq, gt, gte, inArray, isNotNull, isNull, lt, not, or, projects, runs, sql, trials, type Db } from "@silmas/db";
 import { executeRun, MAX_CONTINUATIONS } from "./pipeline/execute";
 import { productionDeps, productionHandlers, runtimeHooks } from "./runtime";
 import { installGitHubIntegration } from "./github";
@@ -157,6 +157,39 @@ export async function scheduleRuns(db: Db, o: { now?: number; dispatch: (runId: 
     started++;
   }
   return { started, skipped };
+}
+
+/**
+ * Data retention (spec 12): trial transcripts and the recorded traffic behind them hold agent output and
+ * API responses, so they are deleted after SILMAS_RETENTION_DAYS (90 on the hosted service; kept forever
+ * locally unless set). Verdicts, counts and findings stay. Works in small batches from the sweeper.
+ */
+export async function pruneOldTranscripts(db: Db, blobs: BlobStore, o: { now?: number; env?: NodeJS.ProcessEnv; batch?: number } = {}) {
+  const env = o.env ?? process.env;
+  const days = Number(env.SILMAS_RETENTION_DAYS ?? (hostedMode(env) ? 90 : 0));
+  if (!(days > 0)) return { pruned: 0 };
+  const cutoff = new Date((o.now ?? Date.now()) - days * 86_400_000);
+  const old = await db
+    .select({ id: trials.id, key: trials.transcriptKey })
+    .from(trials)
+    .where(and(isNotNull(trials.transcriptKey), lt(trials.createdAt, cutoff)))
+    .limit(o.batch ?? 40);
+  for (const t of old) {
+    await blobs.delete(t.key!);
+    // a trial records at most a few dozen requests (expect.max_requests)
+    for (let step = 0; step < 25; step++) await blobs.delete(`traffic/${t.id}/${String(step).padStart(3, "0")}.json`);
+  }
+  if (old.length)
+    await db
+      .update(trials)
+      .set({ transcriptKey: null })
+      .where(
+        inArray(
+          trials.id,
+          old.map((t) => t.id),
+        ),
+      );
+  return { pruned: old.length };
 }
 
 /** Runs left behind by a stopped worker, failed and reported (no resume). Kept for callers without a dispatcher. */

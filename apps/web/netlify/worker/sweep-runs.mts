@@ -12,7 +12,9 @@ export default async () => {
     await worker.installGitHubIntegration(db);
     const r = await worker.sweepRuns(db, { dispatch: (id) => worker.dispatchRun(id) });
     const scheduled = await worker.scheduleRuns(db, { dispatch: (id) => worker.dispatchRun(id) });
-    console.log("sweep-runs", r, "scheduled", scheduled);
+    const { createBlobStore } = await import("@silmas/core");
+    const retention = await worker.pruneOldTranscripts(db, createBlobStore());
+    console.log("sweep-runs", r, "scheduled", scheduled, "retention", retention);
   } finally {
     await db.$client.end({ timeout: 5 }).catch(() => {});
   }

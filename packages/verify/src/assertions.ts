@@ -1,3 +1,4 @@
+import type { ResponseIssue } from "./validator";
 import Ajv2020 from "ajv/dist/2020.js";
 import { isMatcher, stableStringify, type CapturedExchange, type FieldMatchers, type Matcher, type TaskSpec } from "@silmas/core";
 import type { RequestValidation } from "./validator";
@@ -8,6 +9,8 @@ export interface VerifiedExchange {
   validation: RequestValidation;
   /** parsed JSON response body, if any */
   responseBody?: unknown;
+  /** where a real upstream's response disagrees with the spec (sandbox targets only) */
+  responseIssues?: ResponseIssue[];
 }
 
 export type AssertionKind =

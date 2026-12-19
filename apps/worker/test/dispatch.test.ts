@@ -1,6 +1,7 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { closeDb, eq, projects, runs, seedProject, testDb } from "@silmas/db";
-import { createRun, failAbandonedRuns, failRunSetup, runDeadline, scheduleRuns, sweepRuns } from "../src";
+import { MemoryBlobStore } from "@silmas/core";
+import { closeDb, eq, projects, runs, seedProject, testDb, trials } from "@silmas/db";
+import { createRun, failAbandonedRuns, failRunSetup, pruneOldTranscripts, runDeadline, scheduleRuns, sweepRuns } from "../src";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -136,5 +137,35 @@ describe("scheduled baselines (M5)", () => {
 
     // the hosted service only schedules when the operator opts in
     expect(await scheduleRuns(db, { now: at + 86_400_000, dispatch, env: { SILMAS_HOSTED: "1" } })).toEqual({ started: 0, skipped: 0 });
+  });
+});
+
+describe("data retention (M11)", () => {
+  it("deletes transcripts and recorded traffic older than the retention period, keeping the verdicts", async () => {
+    const { orgId, project } = await seedProject(db);
+    const run = await createRun({ db, blobs: undefined as never }, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const blobs = new MemoryBlobStore();
+    const id = `tri_${Math.random().toString(36).slice(2)}`;
+    await blobs.put(`transcripts/${id}.json`, "{}");
+    await blobs.put(`traffic/${id}/000.json`, "{}");
+    await db.insert(trials).values({
+      id,
+      runId: run.id,
+      orgId,
+      taskId: "t",
+      profileId: "p",
+      repeat: 0,
+      verdict: "PASS",
+      transcriptKey: `transcripts/${id}.json`,
+      createdAt: new Date(Date.now() - 100 * 86_400_000),
+    } as never);
+    expect(await pruneOldTranscripts(db, blobs, { env: {} })).toEqual({ pruned: 0 });
+    const r = await pruneOldTranscripts(db, blobs, { env: { SILMAS_RETENTION_DAYS: "90" }, batch: 1000 });
+    expect(r.pruned).toBeGreaterThanOrEqual(1);
+    expect(blobs.data.has(`transcripts/${id}.json`)).toBe(false);
+    expect(blobs.data.has(`traffic/${id}/000.json`)).toBe(false);
+    const row = await db.query.trials.findFirst({ where: eq(trials.id, id) });
+    expect(row!.transcriptKey).toBeNull();
+    expect(row!.verdict).toBe("PASS");
   });
 });

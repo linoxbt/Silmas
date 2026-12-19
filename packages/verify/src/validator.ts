@@ -249,3 +249,32 @@ export function validateRequest(index: OperationIndex, req: CapturedRequest, opt
 
 const redact = (v: string) => (v.length > 12 ? `${v.slice(0, 10)}…` : v);
 export { STANDARD_HEADERS, headerValue };
+
+/** A sandbox response that does not match the spec: spec drift, reported but never blamed on the agent. */
+export interface ResponseIssue {
+  status: number;
+  pointer: string;
+  detail: string;
+}
+
+/**
+ * Check a real upstream response against the operation's response schema (spec 6.4): the status must be
+ * documented (exactly, by class such as 2XX, or by default), and a JSON body must match the schema.
+ */
+export function validateResponse(op: OperationEntry, res: { status: number; headers: [string, string][]; body: string | null }): ResponseIssue[] {
+  const doc = op.responses[String(res.status)] ?? op.responses[`${String(res.status)[0]}XX`] ?? op.responses.default;
+  if (!doc) return [{ status: res.status, pointer: "/status", detail: `${op.operationId} does not document status ${res.status}` }];
+  const type = (headerValue(res.headers, "content-type") ?? "").split(";")[0]!.trim().toLowerCase();
+  if (!res.body || !type.includes("json")) return [];
+  const schema = (doc.content?.[type] ?? doc.content?.["application/json"] ?? Object.values(doc.content ?? {})[0])?.schema;
+  if (!schema) return [];
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(res.body);
+  } catch {
+    return [{ status: res.status, pointer: "/body", detail: "response body is not valid JSON" }];
+  }
+  const fn = compiled(schema);
+  if (fn(parsed)) return [];
+  return ajvToViolations(fn.errors, "/body", "").map((v) => ({ status: res.status, pointer: v.pointer, detail: v.detail }));
+}

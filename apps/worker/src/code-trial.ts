@@ -197,7 +197,7 @@ export async function runCodeTrial(input: CodeTrialInput): Promise<TrialResult> 
       }
     }
     const captured: CapturedExchange[] = await recorder.exchanges(trialId);
-    verified = verifyExchanges(snapshot.index, captured, { expectedCredential: PLACEHOLDER });
+    verified = verifyExchanges(snapshot.index, captured, { expectedCredential: PLACEHOLDER, checkResponses: target.real });
     if (bypassedProxy(run, captured.length))
       return finish(classifyTrial({ task, mode: "code", exchanges: verified, envError: { cause: "proxy_bypass", detail: "the program's requests did not reach the recorder" } }));
     return finish(classifyTrial({ task, mode: "code", exchanges: verified, runtimeError: runtimeErrorOf(run), upstreamIsReal: target.real }));

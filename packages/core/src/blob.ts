@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { mkdir, readFile, writeFile, access } from "node:fs/promises";
+import { access, mkdir, readFile, rm, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 
 /** Object storage (spec 5: snapshots, transcripts, traffic). Keys are slash-separated paths. */
@@ -7,6 +7,8 @@ export interface BlobStore {
   put(key: string, body: string | Uint8Array): Promise<void>;
   get(key: string): Promise<string | null>;
   has(key: string): Promise<boolean>;
+  /** remove a blob; removing one that does not exist is not an error */
+  delete(key: string): Promise<void>;
 }
 
 export const sha256 = (s: string | Uint8Array) => createHash("sha256").update(s).digest("hex");
@@ -44,6 +46,9 @@ export class FsBlobStore implements BlobStore {
       return false;
     }
   }
+  async delete(key: string) {
+    await rm(this.path(key), { force: true });
+  }
 }
 
 export class MemoryBlobStore implements BlobStore {
@@ -57,6 +62,9 @@ export class MemoryBlobStore implements BlobStore {
   async has(key: string) {
     return this.data.has(key);
   }
+  async delete(key: string) {
+    this.data.delete(key);
+  }
 }
 
 /** Netlify Blobs (used when the app runs on Netlify). Loaded lazily so other runtimes never import it. */
@@ -69,6 +77,7 @@ export class NetlifyBlobStore implements BlobStore {
     set(key: string, body: string | Blob): Promise<unknown>;
     get(key: string, opts: { type: "text" }): Promise<string | null>;
     getMetadata(key: string): Promise<unknown>;
+    delete(key: string): Promise<void>;
   }> {
     if (key.includes("..")) throw new Error(`invalid blob key ${key}`);
     this.mod ??= import("@netlify/blobs");
@@ -82,6 +91,9 @@ export class NetlifyBlobStore implements BlobStore {
   }
   async has(key: string) {
     return (await (await this.open(key)).getMetadata(key)) != null;
+  }
+  async delete(key: string) {
+    await (await this.open(key)).delete(key);
   }
 }
 

@@ -3,6 +3,7 @@ import { agentsWithEnv, hasModelKey, MODEL_KEY_NAMES, modelEnvFor } from "../mod
 import { join } from "node:path";
 import {
   assertPublicUrl,
+  preflightSandbox,
   insideRoot,
   loadProjectDir,
   newId,
@@ -537,13 +538,9 @@ async function defaultExecution(ctx: Ctx, projectId: string, snapshot: BuiltSnap
     where: and(eq(secretsT.projectId, projectId), eq(secretsT.name, sb.credential)),
   });
   if (!row) throw new Error(`secret ${sb.credential} is not set for this project (PUT /v1/secrets/${sb.credential})`);
-  return startLocalExecution(snapshot, {
-    ...base,
-    sandbox: {
-      baseUrl: sb.base_url,
-      credential: await openSecret(ctx.services.kms, row),
-    },
-  });
+  const sandbox = { baseUrl: sb.base_url, credential: await openSecret(ctx.services.kms, row) };
+  await preflightSandbox(sandbox, projectId);
+  return startLocalExecution(snapshot, { ...base, sandbox });
 }
 
 /** 3. trials: fan out task x profile x repeat with per-provider concurrency; ENV_ERROR retried twice. */
@@ -684,6 +681,7 @@ async function persistTrial(ctx: Ctx, r: TrialResult, task: TaskSpec, profile: P
         ...x.exchange,
         violations: x.validation.violations,
         operationId: x.validation.operationId,
+        ...(x.responseIssues ? { responseIssues: x.responseIssues } : {}),
       })),
       classification: r.classification,
       evidence,

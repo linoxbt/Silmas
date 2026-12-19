@@ -101,7 +101,7 @@ export async function runPlanTrial(input: TrialInput): Promise<TrialResult> {
       await executePlan(planned.plan.steps, { recorder, trialId, env: { [target.credentialEnv]: PLACEHOLDER } });
     }
     const captured: CapturedExchange[] = await recorder.exchanges(trialId);
-    verified = verifyExchanges(snapshot.index, captured, { expectedCredential: PLACEHOLDER });
+    verified = verifyExchanges(snapshot.index, captured, { expectedCredential: PLACEHOLDER, checkResponses: target.real });
     return finish(
       classifyTrial({
         task,
