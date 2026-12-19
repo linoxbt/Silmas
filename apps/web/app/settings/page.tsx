@@ -1,4 +1,5 @@
 import { desc, eq, apiTokens, inboundDeliveries, orgs, projects } from "@silmas/db";
+import { normalizeScopes } from "@silmas/core";
 import { installUrl, orgsForUser } from "@silmas/github";
 import { Shell, ago } from "@/components";
 import { revokeToken, switchOrg } from "@/server/actions";
@@ -140,6 +141,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                   <tr>
                     <th>Name</th>
                     <th>Access</th>
+                    <th>Can</th>
+                    <th>Expires</th>
                     <th>Created</th>
                     <th>Last used</th>
                     <th />
@@ -150,6 +153,8 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
                     <tr key={t.id}>
                       <td>{t.name}</td>
                       <td className="mono">{t.projectId ? (projectRows.find((p) => p.id === t.projectId)?.slug ?? "one project") : "organization"}</td>
+                      <td>{scopeLabel(t.scopes)}</td>
+                      <td>{t.expiresAt ? (t.expiresAt <= new Date() ? "expired" : t.expiresAt.toISOString().slice(0, 10)) : "never"}</td>
                       <td>{ago(t.createdAt)}</td>
                       <td>{t.lastUsedAt ? ago(t.lastUsedAt) : "never"}</td>
                       <td className="num">
@@ -168,4 +173,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
       )}
     </Shell>
   );
+}
+
+function scopeLabel(raw: unknown) {
+  const s = normalizeScopes(raw);
+  return s.includes("admin") ? "everything" : s.includes("run") ? "read, run" : "read";
 }

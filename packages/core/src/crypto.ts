@@ -27,8 +27,10 @@ const open = (key: Buffer, sealed: string) => {
 export class LocalKms implements Kms {
   readonly keyId: string;
   private master: Buffer;
-  constructor(masterKey = process.env.SILMAS_MASTER_KEY ?? process.env.KMS_KEY_ID ?? "") {
-    if (!masterKey) throw new Error("SILMAS_MASTER_KEY (or KMS_KEY_ID for a cloud KMS) is required to store secrets");
+  constructor(masterKey = process.env.SILMAS_MASTER_KEY ?? "") {
+    // a key id names a key in a cloud KMS; it is not secret, so it is never used as key material
+    if (!masterKey) throw new Error("SILMAS_MASTER_KEY is required to store secrets");
+    if (masterKey.length < 32) console.warn("SILMAS_MASTER_KEY is shorter than 32 characters; use a long random value");
     this.master = createHash("sha256").update(masterKey).digest();
     this.keyId = `local:${createHash("sha256").update(this.master).digest("hex").slice(0, 12)}`;
   }

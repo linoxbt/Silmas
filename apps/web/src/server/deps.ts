@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { createBlobStore, LocalKms, onNetlify, type Kms } from "@silmas/core";
+import { createBlobStore, hostedMode, LocalKms, onNetlify, type Kms } from "@silmas/core";
 import { createDb, type Db } from "@silmas/db";
 import { createApi, type ApiDeps } from "./api";
 import { signDispatch } from "./dispatch";
@@ -48,13 +48,24 @@ async function enqueueRun(runId: string) {
     .catch((e: unknown) => console.error(`run ${runId} failed`, e));
 }
 
+/**
+ * The key that signs blob links and worker dispatches. A hosted deployment must set it: a random key
+ * would differ between function instances, so links and dispatches signed by one would fail on another.
+ */
+function urlSigningKey() {
+  const key = process.env.SILMAS_URL_SIGNING_KEY;
+  if (key) return key;
+  if (hostedMode()) throw new Error("SILMAS_URL_SIGNING_KEY must be set on a hosted deployment");
+  return randomBytes(32).toString("hex");
+}
+
 export function appDeps(): AppDeps {
   g.__silmas ??= {
     db: createDb(),
     blobs: createBlobStore(),
     kms: kms(),
     enqueueRun,
-    urlSigningKey: process.env.SILMAS_URL_SIGNING_KEY ?? randomBytes(32).toString("hex"),
+    urlSigningKey: urlSigningKey(),
     baseUrl: baseUrl(),
   };
   return g.__silmas;

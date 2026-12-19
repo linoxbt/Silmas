@@ -21,7 +21,7 @@ export async function POST(req: Request) {
   } catch (e) {
     const message = e instanceof Error ? e.message : String(e);
     console.error(`github webhook ${req.headers.get("x-github-event")} ${req.headers.get("x-github-delivery")} failed: ${message}`);
-    // GitHub shows this body in the App's delivery log; it carries no secrets
-    return Response.json({ error: "webhook failed", detail: message.slice(0, 300) }, { status: 500 });
+    // the reason stays in our logs and the inbound deliveries table, not in the response
+    return Response.json({ error: "webhook failed" }, { status: 500 });
   }
 }

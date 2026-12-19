@@ -1,9 +1,9 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { LocalKms, MemoryBlobStore, openSecret } from "@silmas/core";
-import { closeDb, eq, seedProject, testDb, webhookEndpoints } from "@silmas/db";
+import { hashToken, LocalKms, MemoryBlobStore, openSecret } from "@silmas/core";
+import { apiTokens, closeDb, eq, seedProject, testDb, webhookEndpoints } from "@silmas/db";
 import { GOLDEN_ROOT } from "@silmas/golden-api";
 import { createRun, createStageHandlers, directorySource, executeRun } from "@silmas/worker";
-import { createApi, issueApiToken } from "../src/server/api";
+import { createApi, issueApiToken, scopeFor } from "../src/server/api";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -15,7 +15,7 @@ describe("phase 7: REST API v1", () => {
     const kms = new LocalKms("test-master-key");
     const queued: string[] = [];
     const api = createApi({ db, blobs, kms, enqueueRun: async (id) => void queued.push(id), urlSigningKey: "k", baseUrl: "https://silmas.test" });
-    const token = await issueApiToken(db, orgId);
+    const token = await issueApiToken(db, orgId, { scopes: ["read", "run", "admin"] });
     const call = (method: string, path: string, body?: unknown, tok = token) =>
       api(new Request(`https://silmas.test${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }));
 
@@ -124,5 +124,34 @@ describe("audit M17: listing, cancelling and retrying runs", () => {
     expect(retried.status).toBe(202);
     expect(await retried.json()).toMatchObject({ status: "queued" });
     expect(queued.at(-1)).toBe(b.id);
+  });
+
+  it("checks token scopes and expiry (S7)", async () => {
+    const { orgId } = await seedProject(db, "scoped");
+    const api = createApi({ db, blobs: new MemoryBlobStore(), kms: new LocalKms("test-master-key"), enqueueRun: async () => {}, urlSigningKey: "k", baseUrl: "https://silmas.test" });
+    const call = (tok: string, method: string, path: string, body?: unknown) =>
+      api(new Request(`https://silmas.test${path}`, { method, headers: { authorization: `Bearer ${tok}`, "content-type": "application/json" }, body: body ? JSON.stringify(body) : undefined }));
+    const reader = await issueApiToken(db, orgId, { scopes: ["read"] });
+    const runner = await issueApiToken(db, orgId);
+    const admin = await issueApiToken(db, orgId, { scopes: ["admin"] });
+
+    expect((await call(reader, "GET", "/v1/runs?project=scoped")).status).toBe(200);
+    expect((await call(reader, "POST", "/v1/runs", { project: "scoped" })).status).toBe(403);
+    expect((await call(runner, "POST", "/v1/projects", { slug: "made-by-runner" })).status).toBe(403);
+    expect((await call(runner, "GET", "/v1/secrets?project=scoped")).status).toBe(403);
+    expect((await call(admin, "GET", "/v1/secrets?project=scoped")).status).toBe(200);
+
+    // an expired token is refused with its own code
+    await db.update(apiTokens).set({ expiresAt: new Date(Date.now() - 1000) }).where(eq(apiTokens.hash, hashToken(runner)));
+    const expired = await call(runner, "GET", "/v1/runs?project=scoped");
+    expect(expired.status).toBe(401);
+    expect(((await expired.json()) as any).error.code).toBe("token_expired");
+
+    // new tokens expire in 90 days unless asked otherwise
+    const row = await db.query.apiTokens.findFirst({ where: eq(apiTokens.hash, hashToken(reader)) });
+    expect(Math.round((row!.expiresAt!.getTime() - Date.now()) / 86_400_000)).toBe(90);
+    expect(scopeFor("GET", "/v1/runs")).toBe("read");
+    expect(scopeFor("DELETE", "/v1/secrets/X")).toBe("admin");
+    expect(scopeFor("POST", "/v1/runs/run_1/cancel")).toBe("run");
   });
 });

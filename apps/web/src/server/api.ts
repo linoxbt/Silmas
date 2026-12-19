@@ -3,7 +3,9 @@ import { z } from "zod";
 import {
   assertPublicUrl,
   hashToken,
+  normalizeScopes,
   purposeKey,
+  tokenExpiry,
   newId,
   parseTask,
   sealSecret,
@@ -11,6 +13,7 @@ import {
   type BlobStore,
   type Kms,
   type RunKind,
+  type Scope,
   type TaskSpec,
 } from "@silmas/core";
 import {
@@ -58,6 +61,7 @@ interface Principal {
   tokenId: string;
   orgId: string;
   projectId: string | null;
+  scopes: Scope[];
 }
 
 class HttpError extends Error {
@@ -85,13 +89,25 @@ async function body<T>(req: Request, schema: z.ZodType<T>): Promise<T> {
   return r.data;
 }
 
-async function authenticate(req: Request, db: Db): Promise<Principal> {
+/** lastUsedAt is written at most this often per token, not on every request */
+const LAST_USED_EVERY_MS = 5 * 60_000;
+
+async function authenticate(req: Request, db: Db, now = new Date()): Promise<Principal> {
   const m = /^Bearer\s+(\S+)$/i.exec(req.headers.get("authorization") ?? "");
   if (!m) throw new HttpError(401, "unauthorized", "missing bearer token");
   const row = await db.query.apiTokens.findFirst({ where: eq(apiTokens.hash, hashToken(m[1]!)) });
   if (!row) throw new HttpError(401, "unauthorized", "invalid token");
-  await db.update(apiTokens).set({ lastUsedAt: new Date() }).where(eq(apiTokens.id, row.id));
-  return { tokenId: row.id, orgId: row.orgId, projectId: row.projectId };
+  if (row.expiresAt && row.expiresAt <= now) throw new HttpError(401, "token_expired", "this token has expired; create a new one in Settings");
+  if (!row.lastUsedAt || now.getTime() - row.lastUsedAt.getTime() > LAST_USED_EVERY_MS)
+    await db.update(apiTokens).set({ lastUsedAt: now }).where(eq(apiTokens.id, row.id));
+  return { tokenId: row.id, orgId: row.orgId, projectId: row.projectId, scopes: normalizeScopes(row.scopes) };
+}
+
+/** The scope a request needs: reads need read; changing projects, secrets and webhooks needs admin; the rest needs run. */
+export function scopeFor(method: string, path: string): Scope {
+  if (method === "GET" && !/^\/v1\/secrets$/.test(path)) return "read";
+  if (/^\/v1\/(secrets|webhooks)(\/|$)/.test(path) || (method === "POST" && path === "/v1/projects")) return "admin";
+  return "run";
 }
 
 /** Tenancy check (spec 12): every resource belongs to the token's org, and to its project if scoped. */
@@ -475,7 +491,9 @@ export function createApi(deps: ApiDeps) {
         const any = routes.some(([, re]) => re.test(url.pathname));
         throw new HttpError(any ? 405 : 404, any ? "method_not_allowed" : "not_found", `${req.method} ${url.pathname}`);
       }
-      const principal = await authenticate(req, db);
+      const principal = await authenticate(req, db, deps.now ? new Date(deps.now()) : new Date());
+      const need = scopeFor(req.method, url.pathname);
+      if (!principal.scopes.includes(need)) throw new HttpError(403, "insufficient_scope", `this token cannot do that: it needs the ${need} scope`);
       return await route[2](req, principal, route[1].exec(url.pathname)!.slice(1), url);
     } catch (e) {
       if (e instanceof HttpError) return json(e.status, { error: { code: e.code, message: e.message } });
@@ -517,9 +535,22 @@ export function runView(r: typeof runs.$inferSelect) {
 }
 
 /** Create an API token for an org (and optionally one project). Returns the plaintext once. */
-export async function issueApiToken(db: Db, orgId: string, opts: { projectId?: string; name?: string } = {}) {
+export async function issueApiToken(
+  db: Db,
+  orgId: string,
+  opts: { projectId?: string; name?: string; scopes?: Scope[]; expiresInDays?: number | null } = {},
+) {
   const { newApiToken } = await import("@silmas/core");
   const token = newApiToken();
-  await db.insert(apiTokens).values({ id: newId("tok"), orgId, projectId: opts.projectId ?? null, name: opts.name ?? "token", hash: hashToken(token) });
+  const scopes = normalizeScopes(opts.scopes ?? ["read", "run"]);
+  await db.insert(apiTokens).values({
+    id: newId("tok"),
+    orgId,
+    projectId: opts.projectId ?? null,
+    name: opts.name ?? "token",
+    hash: hashToken(token),
+    scopes: scopes.length ? scopes : ["read"],
+    expiresAt: tokenExpiry(opts.expiresInDays),
+  });
   return token;
 }

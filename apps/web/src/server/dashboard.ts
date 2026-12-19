@@ -1,5 +1,5 @@
 import { docsHeatmap } from "@silmas/analysis";
-import { hashToken, newId, sealSecret, type Kms } from "@silmas/core";
+import { hashToken, newId, normalizeScopes, roleForScopes, sealSecret, type Kms } from "@silmas/core";
 import { SESSION_PREFIX, sessionForToken } from "@silmas/github";
 import {
   and,
@@ -27,7 +27,8 @@ export interface Viewer {
   projectId: string | null;
   /** set for people signed in with GitHub; API-token sessions have no user */
   userId?: string;
-  role?: string;
+  /** owner, admin, member or viewer; a token sign-in acts with the role its scopes allow */
+  role: string;
 }
 
 /** The cookie holds either a GitHub sign-in session (sls_…) or an org API token (slm_…). */
@@ -38,7 +39,8 @@ export async function viewerForToken(db: Db, token: string | undefined): Promise
     return s ? { orgId: s.orgId, projectId: null, userId: s.userId, role: s.role } : null;
   }
   const row = await db.query.apiTokens.findFirst({ where: eq(apiTokens.hash, hashToken(token)) });
-  return row ? { orgId: row.orgId, projectId: row.projectId } : null;
+  if (!row || (row.expiresAt && row.expiresAt <= new Date())) return null;
+  return { orgId: row.orgId, projectId: row.projectId, role: roleForScopes(normalizeScopes(row.scopes)) };
 }
 
 const visible = (v: Viewer, p: { orgId: string; id?: string; projectId?: string }) =>

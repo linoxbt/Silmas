@@ -1,5 +1,5 @@
 import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
-import { admitRun, and, eq, githubInstallations, inboundDeliveries, projects, runs, sql, type Db } from "@silmas/db";
+import { admitRun, and, eq, githubInstallations, inboundDeliveries, memberships, ne, projects, runs, sql, users, type Db } from "@silmas/db";
 import type { GitHubApp, InstallationClient } from "./client";
 import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 import { CHECK_RUN_NAME } from "./checks";
@@ -144,9 +144,16 @@ async function route(deps: GitHubWebhookDeps, event: string, p: any, deliveryId?
 async function installation(deps: GitHubWebhookDeps, p: any): Promise<WebhookResult> {
   const id = p.installation.id as number;
   if (p.action === "deleted") {
+    const row = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, id) });
     await deps.db.delete(githubInstallations).where(eq(githubInstallations.installationId, id));
+    // with no installation left, the org's data stays but only its owners keep access
+    if (row) {
+      const others = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.orgId, row.orgId) });
+      if (!others) await deps.db.delete(memberships).where(and(eq(memberships.orgId, row.orgId), ne(memberships.role, "owner")));
+    }
     return { status: 200, action: "uninstalled" };
   }
+  if (p.action === "created" && typeof p.sender?.id === "number") await recordInstaller(deps, id, p);
   const existing = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, id) });
   const added: string[] = (p.repositories ?? p.repositories_added ?? []).map((r: any) => r.full_name);
   const removed = new Set<string>((p.repositories_removed ?? []).map((r: any) => r.full_name));
@@ -156,6 +163,7 @@ async function installation(deps: GitHubWebhookDeps, p: any): Promise<WebhookRes
       { installationId: id, accountLogin: p.installation.account?.login ?? "", accountId: p.installation.account?.id, repos: added },
       deps.appConfig,
     );
+    if (typeof p.sender?.id === "number") await recordInstaller(deps, id, p);
   } else {
     const repos = [...new Set([...existing.repos, ...added])].filter((r) => !removed.has(r));
     await deps.db.update(githubInstallations).set({ repos }).where(eq(githubInstallations.installationId, id));
@@ -279,4 +287,17 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
   }
   await deps.enqueueRun(runId);
   return { status: 202, action: "run_started", runId };
+}
+
+/** Remember who installed the App, and make them an owner of its org if they have signed in before. */
+async function recordInstaller(deps: GitHubWebhookDeps, installationId: number, p: any) {
+  const inst = await deps.db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, installationId) });
+  if (!inst) return;
+  await deps.db.update(githubInstallations).set({ installerGithubId: p.sender.id }).where(eq(githubInstallations.installationId, installationId));
+  const user = await deps.db.query.users.findFirst({ where: eq(users.githubId, p.sender.id) });
+  if (user)
+    await deps.db
+      .insert(memberships)
+      .values({ orgId: inst.orgId, userId: user.id, role: "owner" })
+      .onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: "owner" } });
 }

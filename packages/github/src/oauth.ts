@@ -1,6 +1,6 @@
 import { randomBytes } from "node:crypto";
 import { hashToken, newId } from "@silmas/core";
-import { and, eq, gt, memberships, orgs, sessions, users, type Db } from "@silmas/db";
+import { and, eq, githubInstallations, gt, inArray, memberships, orgs, sessions, users, type Db } from "@silmas/db";
 import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 
 /**
@@ -62,9 +62,13 @@ export async function fetchGitHubIdentity(cfg: Pick<GitHubAppConfig, "clientId" 
 }
 
 /**
- * Record the user and their memberships: one per App installation they can access (GitHub decides
- * access), plus the registering org for the App owner. A user with none gets a personal org.
- * Returns the org to open first: the last one they used if still a member, else one with an installation.
+ * Record the user and bring their memberships in line with GitHub:
+ *  - one per App installation they can access now (GitHub decides access); owner when the installation
+ *    is their own account or they are the person who installed it, member otherwise;
+ *  - memberships of installation orgs they can no longer reach are removed, unless they own the org;
+ *  - the App owner also joins the org that registered the App, as owner.
+ * A user with no org gets a personal one. Returns the org to open first: the last one they used if still
+ * a member, else one with an installation.
  */
 export async function upsertGitHubUser(
   db: Db,
@@ -77,16 +81,32 @@ export async function upsertGitHubUser(
   if (existing) await db.update(users).set({ login: user.login, email: user.email }).where(eq(users.id, userId));
   else await db.insert(users).values({ id: userId, githubId: user.id, login: user.login, email: user.email }).onConflictDoNothing();
 
-  const join = async (orgId: string, role: "owner" | "member") =>
-    db.insert(memberships).values({ orgId, userId, role }).onConflictDoNothing();
+  // owner is never taken away here; a member found to be an owner is promoted
+  const join = async (orgId: string, role: "owner" | "member") => {
+    const insert = db.insert(memberships).values({ orgId, userId, role });
+    await (role === "owner" ? insert.onConflictDoUpdate({ target: [memberships.orgId, memberships.userId], set: { role: "owner" } }) : insert.onConflictDoNothing());
+  };
 
   const installOrgs: string[] = [];
   for (const inst of installations) {
     const orgId = await ensureInstallationOrg(db, { installationId: inst.id, accountLogin: inst.account.login, accountId: inst.account.id }, cfg);
-    await join(orgId, inst.account.id === user.id ? "owner" : "member");
+    const row = await db.query.githubInstallations.findFirst({ where: eq(githubInstallations.installationId, inst.id) });
+    const owns = inst.account.id === user.id || (row?.installerGithubId != null && row.installerGithubId === user.id);
+    await join(orgId, owns ? "owner" : "member");
     installOrgs.push(orgId);
   }
-  if (cfg?.registeredByOrgId && cfg.ownerGithubId === user.id) await join(cfg.registeredByOrgId, "owner");
+  if (cfg?.registeredByOrgId && cfg.ownerGithubId === user.id) {
+    await join(cfg.registeredByOrgId, "owner");
+    installOrgs.push(cfg.registeredByOrgId);
+  }
+
+  // drop memberships GitHub no longer backs: orgs that exist through an installation the user cannot reach
+  const viaInstall = await db.selectDistinct({ orgId: githubInstallations.orgId }).from(githubInstallations);
+  const installed = new Set(viaInstall.map((r) => r.orgId));
+  const reachable = new Set(installOrgs);
+  const current = await db.select().from(memberships).where(eq(memberships.userId, userId));
+  const stale = current.filter((m) => installed.has(m.orgId) && !reachable.has(m.orgId) && m.role !== "owner").map((m) => m.orgId);
+  if (stale.length) await db.delete(memberships).where(and(eq(memberships.userId, userId), inArray(memberships.orgId, stale)));
 
   const mine = await db.select({ orgId: memberships.orgId }).from(memberships).where(eq(memberships.userId, userId));
   if (!mine.length) {
@@ -119,6 +139,11 @@ export async function sessionForToken(db: Db, token: string, now = new Date()) {
 
 export async function deleteSession(db: Db, token: string) {
   await db.delete(sessions).where(eq(sessions.hash, hashToken(token)));
+}
+
+/** Sign a user out everywhere (used when their access is removed). */
+export async function deleteUserSessions(db: Db, userId: string) {
+  await db.delete(sessions).where(eq(sessions.userId, userId));
 }
 
 /** Point a session at another org the user belongs to. */

@@ -1,3 +1,4 @@
+import { scopesForRole } from "@silmas/core";
 import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { eq, githubInstallations } from "@silmas/db";
 import { loadGitHubAppConfig } from "@silmas/github";
@@ -44,8 +45,11 @@ export const cookieOptions = (maxAge: number) => ({
 });
 
 
-/** Org-wide access, and owner role for people signed in with GitHub: needed to change settings. */
-export const canAdmin = (v: Viewer) => v.projectId === null && (!v.userId || v.role === "owner");
+/** Org-wide access with the admin ability (owners and admins, or an admin-scoped token): needed to change settings. */
+export const canAdmin = (v: Viewer) => v.projectId === null && scopesForRole(v.role).includes("admin");
+
+/** Starting runs and giving feedback: owners, admins and members, or a token with the run scope. */
+export const canRun = (v: Viewer) => scopesForRole(v.role).includes("run");
 
 /** Whether one of the organization's GitHub App installations covers a repository, and which repositories they cover. */
 export async function repoCoverage(orgId: string, repo: string) {

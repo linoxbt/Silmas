@@ -8,9 +8,9 @@ import { deleteSecret, putSecret, recordFeedback, viewerForToken } from "./dashb
 import { requireViewer, SESSION_COOKIE } from "./session";
 import { deleteSession, SESSION_PREFIX, switchSessionOrg } from "@silmas/github";
 import { and, apiTokens, eq, projects, runs } from "@silmas/db";
-import { newId, type RunKind } from "@silmas/core";
+import { newId, TOKEN_DEFAULT_DAYS, type RunKind, type Scope } from "@silmas/core";
 import { issueApiToken } from "./api";
-import { canAdmin, coverageProblem, repoCoverage } from "./github";
+import { canAdmin, canRun, coverageProblem, repoCoverage } from "./github";
 
 export async function login(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
   const token = String(form.get("token") ?? "").trim();
@@ -29,6 +29,7 @@ export async function logout() {
 
 export async function sendFeedback(form: FormData) {
   const viewer = await requireViewer();
+  if (!canRun(viewer)) return;
   const findingId = String(form.get("finding") ?? "");
   const verdict = form.get("verdict") === "wrong" ? "wrong" : "useful";
   await recordFeedback(appDeps().db, viewer, findingId, verdict, String(form.get("note") ?? "") || undefined);
@@ -37,6 +38,7 @@ export async function sendFeedback(form: FormData) {
 
 export async function saveSecret(_prev: { error?: string; ok?: string } | undefined, form: FormData): Promise<{ error?: string; ok?: string }> {
   const viewer = await requireViewer();
+  if (!canAdmin(viewer)) return { error: "Only organization owners and admins can change secrets." };
   const deps = appDeps();
   if (!deps.kms) return { error: "Secret storage is not configured (set SILMAS_MASTER_KEY)." };
   const projectId = String(form.get("project") ?? "");
@@ -49,19 +51,24 @@ export async function saveSecret(_prev: { error?: string; ok?: string } | undefi
 
 export async function removeSecret(form: FormData) {
   const viewer = await requireViewer();
+  if (!canAdmin(viewer)) return;
   await deleteSecret(appDeps().db, viewer, String(form.get("project") ?? ""), String(form.get("name") ?? ""));
   revalidatePath(`/projects/${String(form.get("slug") ?? "")}`);
 }
 
 export async function createToken(_prev: { error?: string; token?: string; name?: string } | undefined, form: FormData): Promise<{ error?: string; token?: string; name?: string }> {
   const viewer = await requireViewer();
-  if (!canAdmin(viewer)) return { error: "Only organization owners can create tokens." };
+  if (!canAdmin(viewer)) return { error: "Only organization owners and admins can create tokens." };
   const db = appDeps().db;
   const name = String(form.get("name") ?? "").trim().slice(0, 60) || "token";
+  const access = String(form.get("access") ?? "run");
+  const scopes: Scope[] = access === "admin" ? ["read", "run", "admin"] : access === "read" ? ["read"] : ["read", "run"];
+  const days = String(form.get("expires") ?? String(TOKEN_DEFAULT_DAYS));
+  const expiresInDays = days === "never" ? null : Number(days) || TOKEN_DEFAULT_DAYS;
   const projectId = String(form.get("project") ?? "") || undefined;
   if (projectId && !(await db.query.projects.findFirst({ where: and(eq(projects.id, projectId), eq(projects.orgId, viewer.orgId)) })))
     return { error: "That project is not in this organization." };
-  const token = await issueApiToken(db, viewer.orgId, { projectId, name });
+  const token = await issueApiToken(db, viewer.orgId, { projectId, name, scopes, expiresInDays });
   revalidatePath("/settings");
   return { token, name };
 }
@@ -92,6 +99,7 @@ export interface ProjectFormState {
 export async function createProject(_prev: ProjectFormState | undefined, form: FormData): Promise<ProjectFormState> {
   const viewer = await requireViewer();
   if (viewer.projectId) return { error: "This sign-in is limited to one project and cannot create others." };
+  if (!canAdmin(viewer)) return { error: "Only organization owners and admins can create projects." };
   const slug = String(form.get("slug") ?? "").trim().toLowerCase();
   const repo = String(form.get("repo") ?? "").trim().replace(/^https:\/\/github\.com\//, "").replace(/\.git$/, "").replace(/\/$/, "");
   const branch = String(form.get("branch") ?? "").trim() || "main";
@@ -141,7 +149,7 @@ async function queueRun(orgId: string, projectId: string, ref: string, kind: Run
 /** Point a project at another repository, from the notice on its page. */
 export async function changeProjectRepo(_prev: { error?: string } | undefined, form: FormData): Promise<{ error?: string }> {
   const viewer = await requireViewer();
-  if (viewer.projectId) return { error: "This sign-in cannot change the project." };
+  if (viewer.projectId || !canAdmin(viewer)) return { error: "Only organization owners and admins can change the project." };
   const db = appDeps().db;
   const project = await db.query.projects.findFirst({
     where: and(eq(projects.id, String(form.get("project") ?? "")), eq(projects.orgId, viewer.orgId)),
@@ -162,7 +170,7 @@ export async function startRun(form: FormData) {
   const project = await appDeps().db.query.projects.findFirst({
     where: and(eq(projects.id, String(form.get("project") ?? "")), eq(projects.orgId, viewer.orgId)),
   });
-  if (!project || (viewer.projectId && viewer.projectId !== project.id)) return;
+  if (!project || (viewer.projectId && viewer.projectId !== project.id) || !canRun(viewer)) return;
   const runId = await queueRun(viewer.orgId, project.id, project.defaultBranch, "baseline");
   redirect(`/runs/${runId}`);
 }

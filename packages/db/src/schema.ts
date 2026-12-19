@@ -39,6 +39,8 @@ export const githubInstallations = pgTable("github_installations", {
   installationId: bigint("installation_id", { mode: "number" }).primaryKey(),
   orgId: orgId(),
   accountLogin: text("account_login").notNull(),
+  /** the GitHub user who installed the App: they own the org when the account is a GitHub organization */
+  installerGithubId: bigint("installer_github_id", { mode: "number" }),
   repos: jsonb("repos").$type<string[]>().notNull().default([]),
   createdAt: created(),
 });
@@ -365,7 +367,8 @@ export const apiTokens = pgTable("api_tokens", {
   projectId: text("project_id").references(() => projects.id, { onDelete: "cascade" }),
   name: text("name").notNull().default("token"),
   hash: text("hash").notNull().unique(),
-  scopes: jsonb("scopes").$type<string[]>().notNull().default([]),
+  scopes: jsonb("scopes").$type<string[]>().notNull().default(["read", "run"]),
+  expiresAt: ts("expires_at"),
   lastUsedAt: ts("last_used_at"),
   createdAt: created(),
 });

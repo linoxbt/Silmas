@@ -12,7 +12,7 @@ const BASE_URLS: Record<(typeof MODEL_KEY_NAMES)[number], string> = {
   ANTHROPIC_API_KEY: "ANTHROPIC_BASE_URL",
   GEMINI_API_KEY: "GOOGLE_GEMINI_BASE_URL",
 };
-const SERVER_MODEL_ENV = [...MODEL_KEY_NAMES, ...Object.values(BASE_URLS), "AI_GATEWAY_API_KEY"];
+export const SERVER_MODEL_ENV = [...MODEL_KEY_NAMES, ...Object.values(BASE_URLS), "AI_GATEWAY_API_KEY"];
 
 /**
  * May this organization's runs spend the server's own model keys? Always on local runs. On the

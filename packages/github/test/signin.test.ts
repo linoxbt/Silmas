@@ -143,10 +143,19 @@ describe("Sign in with GitHub", () => {
     expect(Object.fromEntries(roles.map((r) => [r.orgId, r.role]))).toEqual({ [regOrg]: "owner", [acmeOrg]: "member" });
 
     const s = await createSession(db, first.userId, acmeOrg);
-    const again = await upsertGitHubUser(db, { user: { id: ghId, login: "lino-renamed", email: null }, installations: [] }, cfg);
+    const acme = { id: otherInst, account: { login: "acme", id: rand() } };
+    const again = await upsertGitHubUser(db, { user: { id: ghId, login: "lino-renamed", email: null }, installations: [acme] }, cfg);
     expect(again.userId).toBe(first.userId);
     expect(again.orgId).toBe(acmeOrg);
     expect((await db.query.users.findFirst({ where: eq(users.id, first.userId) }))!.login).toBe("lino-renamed");
+
+    // S5: GitHub no longer lets them reach acme's installation, so that membership goes; the session for it stops working
+    const later = await upsertGitHubUser(db, { user: { id: ghId, login: "lino", email: null }, installations: [] }, cfg);
+    expect(later.orgId).toBe(regOrg);
+    expect(await db.query.memberships.findFirst({ where: and(eq(memberships.orgId, acmeOrg), eq(memberships.userId, first.userId)) })).toBeUndefined();
+    expect(await sessionForToken(db, s.token)).toBeNull();
+    // the App owner keeps the registering org
+    expect(await db.query.memberships.findFirst({ where: and(eq(memberships.orgId, regOrg), eq(memberships.userId, first.userId)) })).toMatchObject({ role: "owner" });
     await deleteSession(db, s.token);
   });
 
