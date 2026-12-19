@@ -17,7 +17,7 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
   const viewer = await requireViewer();
   const data = await projectPage(appDeps().db, viewer, id);
   if (!data) notFound();
-  const { project, runs, baseline, heatmap, heatmapRunId } = data;
+  const { project, runs, baseline, heatmap, heatmapRunId, trend } = data;
   const secrets = (await projectSecrets(appDeps().db, viewer, project.id)) ?? [];
   const cov = await repoCoverage(viewer.orgId, project.repo ?? "");
   const cfg = await githubConfig();
@@ -59,6 +59,28 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
           </p>
           <RepoForm projectId={project.id} current={project.repo} repos={cov.repos} />
         </div>
+      )}
+
+      {trend.length > 0 && (
+        <>
+          <h2>Pass rate</h2>
+          <div className="panel trend">
+            <p className="sub">
+              Latest: <strong>{Math.round(trend[trend.length - 1]!.rate * 100)}%</strong> of attempts passed
+              {trend.length > 1 && <> across the last {trend.length} completed runs, oldest on the left</>}.
+            </p>
+            <div className="trend-bars" role="list" aria-label="Pass rate per completed run">
+              {trend.map((t) => {
+                const label = `${t.kind} ${t.ref?.slice(0, 12) ?? ""}: ${Math.round(t.rate * 100)}% passed (${t.passes} of ${t.n})`;
+                return (
+                  <Link key={t.runId} href={`/runs/${t.runId}`} role="listitem" title={label} aria-label={label} className="trend-bar">
+                    <i style={{ height: `${Math.max(4, Math.round(t.rate * 100))}%` }} />
+                  </Link>
+                );
+              })}
+            </div>
+          </div>
+        </>
       )}
 
       <h2>Runs</h2>

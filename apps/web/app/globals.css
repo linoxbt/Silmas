@@ -199,12 +199,20 @@ td.num { font-family: var(--mono); font-size: 12.5px; }
 .stages span.s-done, .stages span.s-completed, .stages span.s-succeeded { background: var(--carbon); color: var(--paper); }
 .finding { padding: 22px 24px; margin-bottom: 16px; }
 .finding .where { font: 12px var(--mono); color: var(--ink-soft); margin-top: 6px; }
+.finding h3 { margin: 22px 0 8px; font-size: 15px; font-weight: 600; }
+.finding h3 + blockquote { margin-top: 0; }
+.trend { padding: 18px 22px 20px; }
+.trend .sub { margin: 0; }
 .finding blockquote { margin: 14px 0; padding: 0; font: 13px/1.6 var(--mono); white-space: pre-wrap; }
 .finding blockquote:not(.fix) { background: var(--mark); display: inline; box-decoration-break: clone; -webkit-box-decoration-break: clone; padding: 1px 4px; }
 .finding blockquote.fix { display: block; padding-left: 12px; border-left: 2px solid var(--pass); color: var(--pass); }
 .finding p { max-width: 70ch; }
 .bar { height: 8px; background: var(--paper-2); min-width: 100px; }
 .bar i { display: block; height: 100%; background: var(--carbon); }
+.trend-bars { display: flex; align-items: flex-end; gap: 2px; height: 72px; margin-top: 12px; border-bottom: 1px solid var(--paper-2); }
+.trend-bar { flex: 1 1 0; max-width: 28px; height: 100%; display: flex; align-items: flex-end; padding: 0 1px; }
+.trend-bar i { display: block; width: 100%; background: var(--carbon); border-radius: 4px 4px 0 0; transition: background 0.15s; }
+.trend-bar:hover i, .trend-bar:focus-visible i { background: var(--ink-soft); }
 pre.transcript { white-space: pre-wrap; word-break: break-word; font: 12.5px/1.5 var(--mono); margin: 0; padding: 16px 18px; max-height: 70vh; overflow: auto; }
 .entry { border-top: 1px dotted var(--ash); padding: 12px 18px; }
 .entry:first-child { border-top: 0; }

@@ -81,7 +81,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
           return (
             <div key={f.id} className="panel finding" id={`F-${String(f.number).padStart(4, "0")}`}>
               <div>
-                <b className="mono">F-{String(f.number).padStart(4, "0")}</b> <Badge value={f.gating ? "gating" : f.scope === "docs" ? "watch" : f.scope} />{" "}
+                <Link href={`/runs/${run.id}/findings/${f.number}`} className="mono"><b>F-{String(f.number).padStart(4, "0")}</b></Link> <Badge value={f.gating ? "gating" : f.scope === "docs" ? "watch" : f.scope} />{" "}
                 <span className="mono">{f.class.replace(/_/g, " ").toLowerCase()}</span> {f.operationId && <span className="mono">· {f.operationId}</span>}
               </div>
               {chunk && (
@@ -97,6 +97,7 @@ export default async function RunPage({ params }: { params: Promise<{ id: string
                 {Object.entries(f.counts).map(([m, c]) => `${m}: ${c.failed}/${c.total} failed`).join(" · ")}
                 {f.confidence != null && ` · confidence ${Math.round(f.confidence * 100)}%`}
                 {" · "}
+                {(ev.trialIds as string[] | undefined)?.length ? <Link href={`/runs/${run.id}/findings/${f.number}`} style={{ marginRight: 8 }}>all {(ev.trialIds as string[]).length} trials</Link> : null}
                 {(ev.trialIds as string[] | undefined)?.slice(0, 3).map((t) => (
                   <Link key={t} href={`/runs/${run.id}/trials/${t}`} style={{ marginRight: 8 }}>
                     trial {t.slice(-6)}

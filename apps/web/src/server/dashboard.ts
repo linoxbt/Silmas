@@ -16,6 +16,7 @@ import {
   runs,
   runStages,
   secrets,
+  sql,
   taskResults,
   trials,
   type Db,
@@ -94,7 +95,28 @@ export async function projectPage(db: Db, v: Viewer, idOrSlug: string) {
       }
     }
   }
-  return { project, runs: recent, baseline, heatmap, heatmapRunId: latest?.id ?? null };
+  // pass rate of the last 20 completed runs, oldest first, for the trend strip
+  const done = recent.filter((r) => r.status === "completed").slice(0, 20).reverse();
+  const totals = done.length
+    ? await db
+        .select({
+          runId: taskResults.runId,
+          passes: sql<number>`sum(${taskResults.passes})::int`,
+          fails: sql<number>`sum(${taskResults.fails})::int`,
+        })
+        .from(taskResults)
+        .where(inArray(taskResults.runId, done.map((r) => r.id)))
+        .groupBy(taskResults.runId)
+    : [];
+  const byRun = new Map(totals.map((t) => [t.runId, t]));
+  const trend = done
+    .map((r) => {
+      const t = byRun.get(r.id);
+      const n = t ? t.passes + t.fails : 0;
+      return { runId: r.id, kind: r.kind, ref: r.ref, createdAt: r.createdAt, passes: t?.passes ?? 0, n, rate: n ? (t!.passes / n) : null };
+    })
+    .filter((t) => t.rate !== null) as { runId: string; kind: string; ref: string | null; createdAt: Date; passes: number; n: number; rate: number }[];
+  return { project, runs: recent, baseline, heatmap, heatmapRunId: latest?.id ?? null, trend };
 }
 
 export async function runPage(db: Db, v: Viewer, id: string) {
@@ -140,6 +162,24 @@ export async function trialPage(db: Db, v: Viewer, runId: string, trialId: strin
     .where(and(eq(trials.runId, runId), eq(trials.taskId, trial.taskId)))
     .orderBy(trials.profileId, trials.repeat);
   return { trial, run, siblings };
+}
+
+/** One finding with every trial behind it, for its own page. */
+export async function findingPage(db: Db, v: Viewer, runId: string, number: number) {
+  const run = await db.query.runs.findFirst({ where: eq(runs.id, runId) });
+  if (!run || !visible(v, run)) return null;
+  const finding = await db.query.findings.findFirst({ where: and(eq(findings.runId, runId), eq(findings.number, number)) });
+  if (!finding) return null;
+  const project = (await db.query.projects.findFirst({ where: eq(projects.id, run.projectId) }))!;
+  const ids = ((finding.evidence as { trialIds?: string[] }).trialIds ?? []).slice(0, 200);
+  const evidence = ids.length
+    ? await db
+        .select({ id: trials.id, taskId: trials.taskId, profileId: trials.profileId, repeat: trials.repeat, verdict: trials.verdict, primaryCause: trials.primaryCause })
+        .from(trials)
+        .where(and(eq(trials.runId, runId), inArray(trials.id, ids)))
+        .orderBy(trials.taskId, trials.profileId, trials.repeat)
+    : [];
+  return { run, project, finding, trials: evidence };
 }
 
 export const pct = (pass: number, n: number) => (n ? `${Math.round((pass / n) * 100)}%` : "–");
