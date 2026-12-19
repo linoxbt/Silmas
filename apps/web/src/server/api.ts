@@ -55,6 +55,11 @@ export interface ApiDeps {
   /** public origin used in signed URLs */
   baseUrl: string;
   now?: () => number;
+  /** model-written task suggestions (POST /v1/tasks/suggest with ai: true); null when the project has no usable model */
+  suggestTasks?: (
+    project: { id: string; orgId: string },
+    input: { operations: { operationId: string; method: string; pathTemplate: string; summary?: string }[]; uncovered: Set<string>; existingIds: Set<string>; server?: string; limit: number },
+  ) => Promise<{ operation: string; operations: string[]; yaml: string }[] | null>;
 }
 
 interface Principal {
@@ -174,7 +179,7 @@ const CreateWebhook = z.object({
 });
 const PutSecret = z.object({ project: z.string(), value: z.string().min(1).max(8192) });
 const SECRET_NAME = /^[A-Za-z_][A-Za-z0-9_]{0,63}$/;
-const Suggest = z.object({ project: z.string(), limit: z.number().int().min(1).max(50).default(10) });
+const Suggest = z.object({ project: z.string(), limit: z.number().int().min(1).max(50).default(10), ai: z.boolean().default(false) });
 
 /* --------------------------------------------- routes --------------------------------------------- */
 
@@ -364,10 +369,27 @@ export function createApi(deps: ApiDeps) {
         if (suite)
           for (const t of await db.select().from(tasksT).where(eq(tasksT.suiteId, suite.id)))
             for (const s of parseTask(t.yaml).expect.steps) covered.add(s.operation);
-        const suggestions = snap.index.operations
-          .filter((o) => !covered.has(o.operationId))
-          .slice(0, b.limit)
-          .map((o) => suggestTask(o, snap.index.servers[0]));
+        const uncovered = snap.index.operations.filter((o) => !covered.has(o.operationId));
+        if (b.ai) {
+          if (!deps.suggestTasks) throw new HttpError(501, "not_available", "model-written suggestions are not available on this server");
+          const existingIds = new Set<string>();
+          if (suite) for (const t of await db.select({ id: tasksT.taskId }).from(tasksT).where(eq(tasksT.suiteId, suite.id))) existingIds.add(t.id);
+          let written: Awaited<ReturnType<NonNullable<ApiDeps["suggestTasks"]>>>;
+          try {
+            written = await deps.suggestTasks(project, {
+              operations: snap.index.operations,
+              uncovered: new Set(uncovered.map((o) => o.operationId)),
+              existingIds,
+              server: snap.index.servers[0],
+              limit: b.limit,
+            });
+          } catch (e) {
+            throw new HttpError(502, "model_failed", `the model could not write suggestions: ${(e as Error).message.slice(0, 300)}`);
+          }
+          if (!written) throw new HttpError(409, "no_model", "the project has no model with a key yet: run a baseline first, or add a model key as a project secret");
+          return json(200, { data: written.map((w) => ({ operation: w.operation, operations: w.operations, yaml: w.yaml, source: "model" })) });
+        }
+        const suggestions = uncovered.slice(0, b.limit).map((o) => ({ ...suggestTask(o, snap.index.servers[0]), source: "template" }));
         return json(200, { data: suggestions });
       },
     ],
@@ -395,7 +417,29 @@ export function createApi(deps: ApiDeps) {
           .insert(tasksT)
           .values({ suiteId: draft.id, orgId: project.orgId, taskId: task.id, yaml: b.yaml, hash: taskHash(task), tags: task.tags, alwaysRun: task.always_run })
           .onConflictDoUpdate({ target: [tasksT.suiteId, tasksT.taskId], set: { yaml: b.yaml, hash: taskHash(task), tags: task.tags, alwaysRun: task.always_run } });
-        return json(200, { id: task.id, hash: taskHash(task), suite: "draft" });
+        return json(200, { id: task.id, hash: taskHash(task), suite: "draft", note: "draft tasks run once committed to the repo: use silmas tasks pull" });
+      },
+    ],
+    [
+      "GET",
+      /^\/v1\/tasks$/,
+      async (_req, p, _m, url) => {
+        // draft tasks (written with PUT /v1/tasks/:id) are not run until they are committed to the repo;
+        // `silmas tasks pull` writes them into the tasks folder for review and commit
+        const project = await projectFor(deps, p, url.searchParams.get("project") ?? "");
+        const draft = await db.query.suites.findFirst({ where: and(eq(suites.projectId, project.id), eq(suites.version, "draft")) });
+        const rows = draft ? await db.select().from(tasksT).where(eq(tasksT.suiteId, draft.id)) : [];
+        return json(200, { suite: "draft", data: rows.map((t) => ({ id: t.taskId, hash: t.hash, yaml: t.yaml })) });
+      },
+    ],
+    [
+      "DELETE",
+      /^\/v1\/tasks\/([^/]+)$/,
+      async (_req, p, [id], url) => {
+        const project = await projectFor(deps, p, url.searchParams.get("project") ?? "");
+        const draft = await db.query.suites.findFirst({ where: and(eq(suites.projectId, project.id), eq(suites.version, "draft")) });
+        if (draft) await db.delete(tasksT).where(and(eq(tasksT.suiteId, draft.id), eq(tasksT.taskId, id!)));
+        return new Response(null, { status: 204 });
       },
     ],
     [

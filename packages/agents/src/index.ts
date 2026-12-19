@@ -16,3 +16,4 @@ export function planAgentFor(model: string): PlanAgent {
   return isReferenceModel(model) ? new ReferencePlanAgent() : new AiSdkPlanAgent();
 }
 export * from "./code-agent";
+export * from "./suggest";

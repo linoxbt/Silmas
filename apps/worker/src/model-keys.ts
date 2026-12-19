@@ -1,6 +1,6 @@
 import { hostedMode, openSecret, type Kms } from "@silmas/core";
-import { and, eq, inArray, orgs, secrets, type Db } from "@silmas/db";
-import { AiSdkPlanAgent, isReferenceModel, resolveModel, type PlanAgent } from "@silmas/agents";
+import { and, eq, inArray, orgs, profiles as profilesT, secrets, type Db } from "@silmas/db";
+import { AiSdkPlanAgent, isReferenceModel, resolveModel, suggestTasksWithModel, type ModelSuggestion, type PlanAgent } from "@silmas/agents";
 
 /** Project secrets with these names are model provider keys: used by the worker, never by agents. */
 export const MODEL_KEY_NAMES = ["OPENROUTER_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY"] as const;
@@ -59,4 +59,22 @@ export const hasModelKey = (env: NodeJS.ProcessEnv) => !!env.AI_GATEWAY_API_KEY 
 /** Plan agents that resolve models against `env`, or undefined to keep the default. */
 export function agentsWithEnv(env: NodeJS.ProcessEnv): (model: string) => PlanAgent | undefined {
   return (model) => (isReferenceModel(model) ? undefined : new AiSdkPlanAgent((id) => resolveModel(id, env)));
+}
+
+/**
+ * Model-written task suggestions for a project, with the model and keys its runs use: the first
+ * non-reference profile recorded from its config. Returns null when the project has no usable model.
+ */
+export async function suggestTasksForProject(
+  db: Db,
+  kms: Kms | undefined,
+  project: { id: string; orgId: string },
+  input: Parameters<typeof suggestTasksWithModel>[1],
+): Promise<ModelSuggestion[] | null> {
+  const rows = await db.select().from(profilesT).where(eq(profilesT.projectId, project.id));
+  const model = rows.map((r) => r.modelId).find((m) => !isReferenceModel(m));
+  if (!model) return null;
+  const env = await modelEnvFor(db, kms, project.id, project.orgId);
+  if (!hasModelKey(env)) return null;
+  return suggestTasksWithModel(resolveModel(model, env), input);
 }

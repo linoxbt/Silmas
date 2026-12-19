@@ -75,6 +75,13 @@ describe("phase 7: REST API v1", () => {
     const bad = await call("PUT", "/v1/tasks/smoke", { project: "golden", yaml: good.replace("listCustomers", "listWidgets") });
     expect(bad.status).toBe(422);
     expect((await bad.json()).error.code).toBe("unknown_operation");
+    // drafts can be listed for `silmas tasks pull`, and removed
+    const drafts = await (await call("GET", "/v1/tasks?project=golden")).json();
+    expect(drafts.data.map((d: { id: string }) => d.id)).toEqual(["smoke"]);
+    expect((await call("DELETE", "/v1/tasks/smoke?project=golden")).status).toBe(204);
+    expect((await (await call("GET", "/v1/tasks?project=golden")).json()).data).toEqual([]);
+    // this server has no model suggester wired
+    expect((await call("POST", "/v1/tasks/suggest", { project: "golden", ai: true })).status).toBe(501);
 
     // webhooks: the secret is sealed with envelope encryption and returned once
     const wh = await call("POST", "/v1/webhooks", { project: "golden", url: "https://hooks.example.com/silmas" });

@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { MockLanguageModelV4 } from "ai/test";
 import type { Chunk, OperationIndex } from "@silmas/ingest";
-import { AiSdkExplainer, annotationBatches, attributeFailure, type Explainer, type Explanation, type FailureEvidence } from "../src";
+import { AiSdkExplainer, annotationBatches, attributeFailure, FallbackExplainer, type Explainer, type Explanation, type FailureEvidence } from "../src";
 
 const chunk = (id: string, text: string, filePath = "docs/guides/customers.md"): Chunk =>
   ({ id, contentHash: `h_${id}`, headingPath: ["Customers", "Create a customer"], title: "Customers > Create a customer", filePath, lineStart: 5, lineEnd: 9, tokens: 20, text }) as Chunk;
@@ -64,5 +64,19 @@ describe("attribution verify step (6.6 step 4)", () => {
   it("annotations go in batches of 50", () => {
     const xs = Array.from({ length: 120 }, (_, i) => ({ path: "a.md", start_line: i, end_line: i, annotation_level: "warning" as const, title: "t", message: "m" }));
     expect(annotationBatches(xs).map((b) => b.length)).toEqual([50, 50, 20]);
+  });
+});
+
+describe("explainer fallback (M3)", () => {
+  it("answers with the heuristic when the model call fails, and stops calling after two failures", async () => {
+    let calls = 0;
+    const broken = { id: "anthropic/x", explain: async () => (calls++, Promise.reject(new Error("402 credits"))) };
+    const fb = new FallbackExplainer(broken as never);
+    for (let i = 0; i < 3; i++) {
+      const a = await attributeFailure({ evidence, chunks, index, changedChunkIds: new Set(), explainer: fb });
+      expect(a.rejected.length + (a.explanation ? 1 : 0)).toBeGreaterThan(0);
+    }
+    expect(calls).toBe(2);
+    expect(fb.id).toBe("anthropic/x");
   });
 });

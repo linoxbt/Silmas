@@ -23,8 +23,10 @@ const HELP = `silmas: agent integration tests for API docs
 Usage:
   silmas init [dir]                       write .silmas/silmas.yaml and an example task
   silmas validate [dir]                   check config, tasks and the OpenAPI spec
-  silmas tasks suggest [dir] [--limit n] [--write]
-                                          propose tasks for operations no task covers
+  silmas tasks suggest [dir] [--limit n] [--write] [--ai --project <id>]
+                                          propose tasks for operations no task covers; with --ai the
+                                          project's model writes them, multi-step flows included
+  silmas tasks pull [dir] --project <id>  write the project's draft tasks (PUT /v1/tasks) into the tasks folder
   silmas run --local [dir] [--base <ref>] [--repeats n] [--offline] [--profile id] [--json]
                                           run the suite in-process; with --base, compare against that git ref
   silmas run --project <id> [--ref <ref>] [--base <ref>] [--mode pr|full] [--wait] [--json]
@@ -87,6 +89,7 @@ export async function main(argv: string[], io: CliIo): Promise<number> {
         return await validate(rest, io);
       case "tasks":
         if (rest[0] === "suggest") return await suggest(rest.slice(1), io);
+        if (rest[0] === "pull") return await pullTasks(rest.slice(1), io);
         break;
       case "run":
         return rest.includes("--local") ? await runLocalCmd(rest, io) : await runRemote(rest, io);
@@ -155,11 +158,21 @@ async function validate(args: string[], io: CliIo) {
 }
 
 async function suggest(args: string[], io: CliIo) {
-  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { limit: { type: "string" }, write: { type: "boolean" } } });
+  const { values, positionals } = parseArgs({
+    args,
+    allowPositionals: true,
+    options: { limit: { type: "string" }, write: { type: "boolean" }, ai: { type: "boolean" }, project: { type: "string" } },
+  });
   const root = resolve(io.cwd, positionals[0] ?? ".");
   const { project, snapshot } = await loadAndIndex(root);
   const covered = new Set(project.tasks.flatMap((t) => t.expect.steps.map((s) => s.operation)));
-  const out = suggestTasks(snapshot.index.operations, covered, snapshot.index.servers[0], Number(values.limit ?? 10));
+  let out: { operation: string; method: string; path: string; yaml: string }[];
+  if (values.ai) {
+    if (!values.project) throw new UsageError("--ai needs --project <id>: the hosted project's model writes the tasks");
+    const res = await api(io).call("POST", "/v1/tasks/suggest", { project: values.project, limit: Number(values.limit ?? 10), ai: true });
+    const ops = new Map(snapshot.index.operations.map((o) => [o.operationId, o]));
+    out = (res.data as { operation: string; yaml: string }[]).map((d) => ({ operation: d.operation, method: ops.get(d.operation)?.method ?? "", path: ops.get(d.operation)?.pathTemplate ?? "", yaml: d.yaml }));
+  } else out = suggestTasks(snapshot.index.operations, covered, snapshot.index.servers[0], Number(values.limit ?? 10));
   if (!out.length) {
     io.out("every operation is covered by a task");
     return 0;
@@ -167,13 +180,37 @@ async function suggest(args: string[], io: CliIo) {
   if (values.write) {
     const dir = join(root, project.config.tasks, "suggested");
     mkdirSync(dir, { recursive: true });
-    for (const s of out) writeFileSync(join(dir, `${slug(s.operation)}.yaml`), s.yaml);
+    for (const s of out) writeFileSync(join(dir, `${taskFileName(s.yaml, s.operation)}.yaml`), s.yaml);
     io.out(`wrote ${out.length} draft tasks to ${join(project.config.tasks, "suggested")}/. Review the prompts and expectations before committing.`);
   } else for (const s of out) io.out(`# ${s.method.toUpperCase()} ${s.path} (${s.operation})\n${s.yaml}`);
   return 0;
 }
 
 const slug = (op: string) => op.replace(/([a-z])([A-Z])/g, "$1-$2").toLowerCase();
+
+/** A task's file is named after its id; ids are kebab-case, so the name never leaves the folder. */
+function taskFileName(yaml: string, fallback: string) {
+  const id = /^id:\s*["']?([a-z0-9][a-z0-9-]*)/m.exec(yaml)?.[1];
+  return id ?? slug(fallback);
+}
+
+async function pullTasks(args: string[], io: CliIo) {
+  const { values, positionals } = parseArgs({ args, allowPositionals: true, options: { project: { type: "string" } } });
+  if (!values.project) throw new UsageError("tasks pull needs --project <id>");
+  const root = resolve(io.cwd, positionals[0] ?? ".");
+  const project = await loadProjectDir(root);
+  const res = await api(io).call("GET", `/v1/tasks?project=${encodeURIComponent(values.project)}`);
+  const drafts = res.data as { id: string; yaml: string }[];
+  if (!drafts.length) {
+    io.out("the project has no draft tasks");
+    return 0;
+  }
+  const dir = join(root, project.config.tasks);
+  mkdirSync(dir, { recursive: true });
+  for (const d of drafts) writeFileSync(join(dir, `${taskFileName(d.yaml, d.id)}.yaml`), d.yaml);
+  io.out(`wrote ${drafts.length} tasks to ${project.config.tasks}/. Commit them to run them.`);
+  return 0;
+}
 
 function gitExport(root: string, ref: string) {
   const dir = mkdtempSync(join(tmpdir(), "silmas-base-"));

@@ -67,6 +67,10 @@ export function appDeps(): AppDeps {
     enqueueRun,
     urlSigningKey: urlSigningKey(),
     baseUrl: baseUrl(),
+    suggestTasks: async (project, input) => {
+      const worker = await import("@silmas/worker");
+      return worker.suggestTasksForProject(g.__silmas!.db, g.__silmas!.kms, project, input);
+    },
   };
   return g.__silmas;
 }
