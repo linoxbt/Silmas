@@ -1,6 +1,6 @@
-import { LocalKms, onNetlify, signDispatch, type Kms } from "@silmas/core";
+import { hostedMode, lastDue, LocalKms, newId, onNetlify, signDispatch, type Kms } from "@silmas/core";
 import { deliverRunWebhooks } from "./notify";
-import { and, eq, gt, inArray, isNull, lt, not, or, runs, sql, type Db } from "@silmas/db";
+import { admitRun, and, eq, gt, gte, inArray, isNotNull, isNull, lt, not, or, projects, runs, sql, type Db } from "@silmas/db";
 import { executeRun, MAX_CONTINUATIONS } from "./pipeline/execute";
 import { productionDeps, productionHandlers, runtimeHooks } from "./runtime";
 import { installGitHubIntegration } from "./github";
@@ -107,6 +107,56 @@ export async function sweepRuns(db: Db, o: SweepOptions = {}) {
   const ids = [...new Set([...resumed.map((r) => r.id), ...waiting.map((r) => r.id)])];
   for (const id of ids) await o.dispatch!(id).catch((e) => console.error(`could not dispatch run ${id}`, e));
   return { resumed: resumed.length, failed: failed.length, redispatched: ids.length };
+}
+
+/**
+ * Scheduled baselines (`triggers.schedule`, recorded on the project by its last default-branch run).
+ * Called from the 10-minute sweeper: a project whose schedule fell due in the last day and that has no
+ * scheduled run since then gets one. Spend limits apply as for any run. On the hosted service the
+ * operator turns this on with SILMAS_SCHEDULED_RUNS=1, since every run costs model calls.
+ */
+export async function scheduleRuns(db: Db, o: { now?: number; dispatch: (runId: string) => Promise<void>; env?: NodeJS.ProcessEnv }) {
+  const env = o.env ?? process.env;
+  if (hostedMode(env) ? env.SILMAS_SCHEDULED_RUNS !== "1" : env.SILMAS_SCHEDULED_RUNS === "0") return { started: 0, skipped: 0 };
+  const now = new Date(o.now ?? Date.now());
+  const rows = await db.select().from(projects).where(and(isNotNull(projects.repo), sql`${projects.settings}->>'schedule' is not null`));
+  let started = 0;
+  let skipped = 0;
+  for (const p of rows) {
+    const schedule = (p.settings as { schedule?: string }).schedule!;
+    let due: Date | null;
+    try {
+      due = lastDue(schedule, now, 86_400_000);
+    } catch {
+      continue;
+    }
+    if (!due) continue;
+    const already = await db.query.runs.findFirst({ where: and(eq(runs.projectId, p.id), eq(runs.trigger, "schedule"), gte(runs.createdAt, due)) });
+    if (already) continue;
+    const admitted = await admitRun(db, p.orgId);
+    // record the skip as a failed run, so the schedule does not retry every 10 minutes and the dashboard says why
+    const [run] = await db
+      .insert(runs)
+      .values({
+        id: newId("run"),
+        orgId: p.orgId,
+        projectId: p.id,
+        trigger: "schedule",
+        kind: "baseline",
+        repeats: 10,
+        ref: p.defaultBranch,
+        summary: { docsUrl: null, baseRef: p.defaultBranch, schedule },
+        ...(admitted.ok ? {} : { status: "failed", error: `scheduled run skipped: ${admitted.reason}`, finishedAt: now }),
+      })
+      .returning({ id: runs.id });
+    if (!admitted.ok) {
+      skipped++;
+      continue;
+    }
+    await o.dispatch(run!.id).catch((e) => console.error(`could not dispatch scheduled run ${run!.id}`, e));
+    started++;
+  }
+  return { started, skipped };
 }
 
 /** Runs left behind by a stopped worker, failed and reported (no resume). Kept for callers without a dispatcher. */

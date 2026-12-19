@@ -35,6 +35,8 @@ import {
   trials as trialsT,
   secrets as secretsT,
   projects as projectsT,
+  profiles as profilesT,
+  sources as sourcesT,
   usageEvents,
   violations as violationsT,
   findings as findingsT,
@@ -45,8 +47,10 @@ import {
 } from "@silmas/db";
 import { buildSnapshot, diffDocs, diffSpecs, HashingEmbedder, openSnapshot, persistSnapshot, type BuiltSnapshot, type Embedder } from "@silmas/ingest";
 import {
+  AiSdkExplainer,
   attributeFailure,
   clusterFindings,
+  FallbackExplainer,
   compareRuns,
   HeuristicExplainer,
   renderCheckRun,
@@ -291,9 +295,46 @@ const trialRecordKey = (runId: string, trialId: string) => `runs/${runId}/trials
 /* ------------------------------------- stages ------------------------------------- */
 
 /** 1. ingest: head snapshot, suite, baseline lookup (building one first if none exists, spec 5.2 step 3). */
+/**
+ * A run of the default branch records what its config declares on the project: its profiles and
+ * sources (shown by GET /v1/projects/:id) and its schedule (read by the scheduler). Pull requests never
+ * change them.
+ */
+async function syncProjectFromConfig(ctx: Ctx, config: SilmasConfig) {
+  if (ctx.run.kind !== "baseline") return;
+  const project = await ctx.db.query.projects.findFirst({ where: eq(projectsT.id, ctx.run.projectId) });
+  if (!project || (ctx.run.ref && ctx.run.ref !== project.defaultBranch)) return;
+  const sourceRows = [
+    { type: "spec", locator: "path" in config.sources.spec ? config.sources.spec.path : config.sources.spec.url },
+    ...config.sources.docs.map((d) => ({ type: d.type, locator: "path" in d ? d.path : d.url })),
+  ];
+  await ctx.db.transaction(async (tx) => {
+    await tx.delete(profilesT).where(eq(profilesT.projectId, project.id));
+    await tx.delete(sourcesT).where(eq(sourcesT.projectId, project.id));
+    await tx.insert(profilesT).values(
+      config.profiles.map((p) => ({
+        id: newId("prf"),
+        orgId: project.orgId,
+        projectId: project.id,
+        key: p.id,
+        modelId: p.model,
+        mode: p.mode,
+        retrieval: p.retrieval,
+        params: { max_tool_steps: p.max_tool_steps, ...(p.timeout_s ? { timeout_s: p.timeout_s } : {}) },
+      })),
+    );
+    await tx.insert(sourcesT).values(sourceRows.map((r) => ({ id: newId("src"), orgId: project.orgId, projectId: project.id, type: r.type, locator: r.locator })));
+    await tx
+      .update(projectsT)
+      .set({ settings: { ...project.settings, schedule: config.triggers.schedule ?? null } })
+      .where(eq(projectsT.id, project.id));
+  });
+}
+
 async function ingest(ctx: Ctx, handlers: StageHandlers) {
   const { project, config, profiles, snapshot, configFrom, configPath } = await loadRun(ctx);
   assertCodeModeAllowed(profiles);
+  await syncProjectFromConfig(ctx, config);
   const { snapshotId } = await persistSnapshot(ctx.db, {
     orgId: ctx.run.orgId,
     projectId: ctx.run.projectId,
@@ -813,6 +854,23 @@ async function regress(ctx: Ctx) {
   return { comparison: cmp as unknown as Record<string, unknown> };
 }
 
+/**
+ * With no explainer configured, attribution uses the project's own first real model (with the keys its
+ * runs use), so findings get an AI explanation and a proposed fix. The heuristic covers runs with no
+ * usable model and any call that fails.
+ */
+async function defaultExplainer(ctx: Ctx, profiles: { model: string }[]): Promise<Explainer> {
+  const model = profiles.map((p) => p.model).find((m) => !isReferenceModel(m));
+  if (!model || ctx.services.agentFor || ctx.services.offlineAgents) return new HeuristicExplainer();
+  const env = await modelEnvFor(ctx.db, ctx.services.kms, ctx.run.projectId, ctx.run.orgId);
+  if (!hasModelKey(env)) return new HeuristicExplainer();
+  try {
+    return new FallbackExplainer(new AiSdkExplainer(model, resolveModel(model, env)));
+  } catch {
+    return new HeuristicExplainer();
+  }
+}
+
 /** 6. attribute: explain gating, model-specific and new-failure-mode tasks (spec 6.6). */
 async function attribute(ctx: Ctx) {
   const { snapshot, profiles } = await loadRun(ctx);
@@ -839,7 +897,7 @@ async function attribute(ctx: Ctx) {
           ),
         )
     : [];
-  const explainer = ctx.services.explainer ?? new HeuristicExplainer();
+  const explainer = ctx.services.explainer ?? (await defaultExplainer(ctx, profiles));
   const changed = new Set(sel.changedChunkIds);
   const attributions: Attribution[] = [];
   const perGroup = new Map<string, number>();

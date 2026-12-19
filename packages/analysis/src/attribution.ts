@@ -337,6 +337,30 @@ export class HeuristicExplainer implements Explainer {
 }
 
 /** The LLM explainer (spec 6.6 step 3): one structured-output call through the AI SDK. */
+/** Tries the model first; if the call fails (credits, rate limits, timeouts) the heuristic answers instead. */
+export class FallbackExplainer implements Explainer {
+  readonly id: string;
+  failures = 0;
+  constructor(
+    private primary: Explainer,
+    private fallback: Explainer = new HeuristicExplainer(),
+  ) {
+    this.id = primary.id;
+  }
+  async explain(input: ExplainInput): Promise<Explanation> {
+    // after two failed calls in a run, stop paying for more attempts
+    if (this.failures < 2) {
+      try {
+        return await this.primary.explain(input);
+      } catch (e) {
+        this.failures++;
+        console.warn(`explainer ${this.primary.id} failed, using the heuristic: ${e instanceof Error ? e.message : String(e)}`);
+      }
+    }
+    return this.fallback.explain(input);
+  }
+}
+
 export class AiSdkExplainer implements Explainer {
   constructor(
     readonly id: string,

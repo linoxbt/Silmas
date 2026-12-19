@@ -1,6 +1,6 @@
 import { afterAll, describe, expect, it } from "vitest";
-import { closeDb, eq, runs, seedProject, testDb } from "@silmas/db";
-import { createRun, failAbandonedRuns, failRunSetup, runDeadline, sweepRuns } from "../src";
+import { closeDb, eq, projects, runs, seedProject, testDb } from "@silmas/db";
+import { createRun, failAbandonedRuns, failRunSetup, runDeadline, scheduleRuns, sweepRuns } from "../src";
 
 const db = testDb();
 afterAll(() => closeDb(db));
@@ -109,5 +109,32 @@ describe("failed runs on GitHub", () => {
   it("does nothing for runs without a check", async () => {
     const { reportFailureToGitHub } = await import("../src/github");
     expect((await reportFailureToGitHub({} as never, { id: "r", summary: {} } as never, "x")).posted).toBe(false);
+  });
+});
+
+describe("scheduled baselines (M5)", () => {
+  it("starts one baseline when the schedule falls due, and none again until the next time", async () => {
+    const { project } = await seedProject(db);
+    await db.update(projects).set({ repo: "acme/sched", settings: { schedule: "0 2 * * *" } }).where(eq(projects.id, project.id));
+    const sent: string[] = [];
+    const dispatch = async (id: string) => void sent.push(id);
+    const mine = async () => db.select().from(runs).where(eq(runs.projectId, project.id));
+
+    const at = Date.parse("2026-03-01T02:05:00Z");
+    await scheduleRuns(db, { now: at, dispatch, env: {} });
+    let rows = await mine();
+    const scheduled = rows.filter((r) => r.trigger === "schedule");
+    expect(scheduled).toHaveLength(1);
+    const count = 1;
+    expect(scheduled.every((r) => r.kind === "baseline" && r.ref === "main")).toBe(true);
+    expect(sent).toContain(scheduled.at(-1)!.id);
+
+    // ten minutes later nothing new starts: a run exists since the due time
+    await scheduleRuns(db, { now: at + 10 * 60_000, dispatch, env: {} });
+    rows = await mine();
+    expect(rows.filter((r) => r.trigger === "schedule")).toHaveLength(count);
+
+    // the hosted service only schedules when the operator opts in
+    expect(await scheduleRuns(db, { now: at + 86_400_000, dispatch, env: { SILMAS_HOSTED: "1" } })).toEqual({ started: 0, skipped: 0 });
   });
 });

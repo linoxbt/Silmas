@@ -47,14 +47,19 @@ export const TaskSpec = z.object({
   prompt: z.string().min(1),
   tags: z.array(z.string()).default([]),
   difficulty: z.enum(["easy", "medium", "hard"]).default("medium"),
-  language: z.enum(["typescript", "python"]).default("typescript"),
+  /** Code and Agent mode programs are JavaScript/TypeScript; Python tasks are refused until a Python sandbox exists */
+  language: z.literal("typescript", { message: "only typescript tasks are supported (Code mode runs JavaScript/TypeScript)" }).default("typescript"),
   always_run: z.boolean().default(false),
   expect: z.object({
     order: z.enum(["strict", "any"]).default("strict"),
     steps: z.array(ExpectStep).min(1),
     forbid: z.array(ForbidRule).default([]),
     max_requests: z.number().int().positive().default(10),
-    final_state: z.object({ webhook: z.string().url() }).optional(),
+    // not checked by any run yet: refuse it rather than let a task look stricter than it is
+    final_state: z
+      .unknown()
+      .optional()
+      .refine((v) => v === undefined, "expect.final_state is not supported yet: describe the outcome with expect.steps"),
   }),
 });
 export type TaskSpec = z.infer<typeof TaskSpec>;

@@ -1,7 +1,7 @@
 import { createBlobStore, LocalKms, onNetlify, type Kms } from "@silmas/core";
 import { createDb } from "@silmas/db";
 import { AiSdkEmbedder, HashingEmbedder, type Embedder } from "@silmas/ingest";
-import { AiSdkExplainer, HeuristicExplainer, type Explainer } from "@silmas/analysis";
+import { AiSdkExplainer, FallbackExplainer, type Explainer } from "@silmas/analysis";
 import { resolveEmbeddingModel, resolveModel } from "@silmas/agents";
 import type { PipelineDeps, StageHandlers } from "./pipeline/context";
 import { createStageHandlers, directorySource, type RunServices, type SourceProvider } from "./pipeline/stages";
@@ -59,11 +59,13 @@ export function servicesFromEnv(): Omit<RunServices, "source"> {
   const embedModel = process.env.SILMAS_EMBEDDING_MODEL; // e.g. openai/text-embedding-3-small
   const explainModel = process.env.SILMAS_EXPLAIN_MODEL; // e.g. anthropic/claude-sonnet-5-5
   const embedder: Embedder = embedModel ? new AiSdkEmbedder(embedModel, resolveEmbeddingModel(embedModel)) : new HashingEmbedder();
-  const explainer: Explainer = explainModel ? new AiSdkExplainer(explainModel, resolveModel(explainModel)) : new HeuristicExplainer();
+  // with no SILMAS_EXPLAIN_MODEL, attribution uses each project's own first model (see the attribute stage)
+  const explainer: Explainer | undefined = explainModel ? new FallbackExplainer(new AiSdkExplainer(explainModel, resolveModel(explainModel))) : undefined;
   return {
     embedder,
     explainer,
-    concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 20),
+    // one function runs every trial, so keep the default modest; raise it with SILMAS_PROVIDER_CONCURRENCY
+    concurrencyPerProvider: Number(process.env.SILMAS_PROVIDER_CONCURRENCY ?? 6),
     concurrencyByProvider: providerConcurrency(process.env),
     offlineAgents: process.env.SILMAS_OFFLINE_AGENTS === "1",
   };

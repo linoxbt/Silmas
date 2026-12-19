@@ -148,7 +148,7 @@ export async function runCodeTrial(input: CodeTrialInput): Promise<TrialResult> 
         docs,
         envVars: [target.credentialEnv],
         maxToolSteps: profile.max_tool_steps,
-        timeoutMs: (profile.timeout_s ?? 120) * 1000,
+        timeoutMs: (profile.timeout_s ?? 300) * 1000,
         seed: `${trialId}:${input.repeat}`,
       });
     } catch (e) {
@@ -171,7 +171,7 @@ export async function runCodeTrial(input: CodeTrialInput): Promise<TrialResult> 
       docs,
       envVars: [target.credentialEnv],
       maxToolSteps: profile.max_tool_steps,
-      timeoutMs: (profile.timeout_s ?? 120) * 1000,
+      timeoutMs: (profile.timeout_s ?? 300) * 1000,
       seed: `${trialId}:${input.repeat}`,
     };
     // Agent mode: up to MAX_AGENT_ATTEMPTS programs, each seeing the previous one's output
@@ -183,7 +183,7 @@ export async function runCodeTrial(input: CodeTrialInput): Promise<TrialResult> 
         proxyUrl: proxy.toString().replace(/\/$/, ""),
         caPath: target.caPath,
         env: { [target.credentialEnv]: PLACEHOLDER },
-        timeoutMs: input.execTimeoutMs ?? 60_000,
+        timeoutMs: input.execTimeoutMs ?? 300_000, // spec: 300 s per program
       });
       transcript.push({ role: "tool", tool: "sandbox", content: `attempt ${attempt}: exit ${run.timedOut ? "timeout" : run.exitCode}\n--- stdout\n${run.stdout.slice(0, 4000)}\n--- stderr\n${run.stderr.slice(0, 4000)}` });
       if (run.exitCode === 0 || attempt === attempts) break;

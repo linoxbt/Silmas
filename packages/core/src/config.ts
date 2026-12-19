@@ -1,3 +1,4 @@
+import { parseCron } from "./cron";
 import { z } from "zod";
 import { parse as parseYaml } from "yaml";
 
@@ -52,7 +53,18 @@ export const SilmasConfig = z.object({
   triggers: z
     .object({
       pull_request: z.object({ paths: z.array(z.string()) }).optional(),
-      schedule: z.string().optional(),
+      /** five-field UTC cron, or @nightly / @daily / @weekly: a baseline run of the default branch */
+      schedule: z
+        .string()
+        .refine((v) => {
+          try {
+            parseCron(v);
+            return true;
+          } catch {
+            return false;
+          }
+        }, "schedule must be a five-field cron expression (UTC) or @nightly, @daily, @weekly")
+        .optional(),
     })
     .default({}),
   profiles: z.array(ProfileConfig).min(1).max(LIMITS.profiles, `at most ${LIMITS.profiles} profiles`),

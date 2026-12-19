@@ -1,7 +1,8 @@
 /**
  * Scheduled every 10 minutes (netlify.toml). Recovers runs whose worker died: resumes them in a
  * fresh background function, re-dispatches queued runs nobody picked up, and fails what can't be
- * saved, so no run sits on "running" forever. Scheduled functions get 30 s, so this only dispatches.
+ * saved, so no run sits on "running" forever; and starts baselines whose `triggers.schedule` fell due.
+ * Scheduled functions get 30 s, so this only dispatches.
  */
 export default async () => {
   const worker = await import("@silmas/worker");
@@ -10,7 +11,8 @@ export default async () => {
   try {
     await worker.installGitHubIntegration(db);
     const r = await worker.sweepRuns(db, { dispatch: (id) => worker.dispatchRun(id) });
-    console.log("sweep-runs", r);
+    const scheduled = await worker.scheduleRuns(db, { dispatch: (id) => worker.dispatchRun(id) });
+    console.log("sweep-runs", r, "scheduled", scheduled);
   } finally {
     await db.$client.end({ timeout: 5 }).catch(() => {});
   }
