@@ -23,11 +23,7 @@ export default async function LoginPage({ searchParams }: { searchParams: Promis
           <Logo size={30} />
         </Link>
         <h1 style={{ marginTop: 28 }}>Sign in to Silmas</h1>
-        <p className="sub">
-          {github
-            ? "Use your GitHub account. You see the organizations whose repositories have the Silmas app installed, and a personal one to start with."
-            : "GitHub sign-in is not set up on this deployment yet. Sign in with an API token for now."}
-        </p>
+        {!github && <p className="sub">GitHub sign-in is not set up on this deployment yet. Sign in with an API token for now.</p>}
         {error && ERRORS[error] && <p className="error">{ERRORS[error]}</p>}
         {github && (
           <a className="github-button" href="/auth/github">
