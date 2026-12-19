@@ -3,6 +3,7 @@ import { DocsToolset, planAgentFor, type PlanAgent, type RetrievalEvent, type Tr
 import { executePlan, type RecorderClient } from "@silmas/exec";
 import type { BuiltSnapshot, Embedder } from "@silmas/ingest";
 import { classifyTrial, verifyExchanges, type Classification, type VerifiedExchange } from "@silmas/verify";
+import { agentErrorKind, usageFromError } from "./agent-errors";
 
 export interface TrialTarget {
   /** upstream base URL serving the API host (mock or sandbox proxy) */
@@ -85,9 +86,13 @@ export async function runPlanTrial(input: TrialInput): Promise<TrialResult> {
         seed: `${trialId}:${input.repeat}`,
       });
     } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e);
+      usage = usageFromError(e);
+      const k = agentErrorKind(e);
+      transcript = [{ role: "assistant", content: `error: ${k.detail}` }];
       return finish(
-        classifyTrial({ task, mode: "plan", exchanges: [], envError: { cause: /abort|timeout/i.test(detail) ? "timeout" : "provider_error", detail } }),
+        k.kind === "env"
+          ? classifyTrial({ task, mode: "plan", exchanges: [], envError: { cause: k.cause, detail: k.detail } })
+          : classifyTrial({ task, mode: "plan", exchanges: [], blocked: true, blockedReason: `no valid plan: ${k.detail}` }),
       );
     }
     transcript = planned.transcript;

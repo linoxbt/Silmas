@@ -505,6 +505,7 @@ export function runView(r: typeof runs.$inferSelect) {
     repeats: r.repeats,
     baseline_run: r.baselineRunId,
     counts: s.counts ?? null,
+    failures: s.failures ?? null,
     tasks: { run: s.tasksRun ?? null, reused: s.tasksReused ?? null },
     findings: s.findings ?? null,
     title: s.check?.title ?? null,

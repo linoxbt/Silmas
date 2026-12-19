@@ -51,6 +51,8 @@ export interface TaskComparison {
   baselineBand: "stable" | "unstable" | "failing" | "none";
   /** head trials were reused from the baseline (6.8) */
   reused: boolean;
+  /** a gate demoted to "watch" by the false discovery control across tasks */
+  fdrAdjusted?: boolean;
 }
 
 export interface RunComparison {
@@ -152,7 +154,9 @@ export function compareTask(
     return withNew("improvement", { p: pRise, dropPct: drop });
 
   if (band === "failing") return withNew("failing_baseline", { p: pDrop, dropPct: drop });
-  if (band === "unstable") return withNew("unstable", { p: pDrop, dropPct: drop });
+  // a flaky baseline hides small drops, but not a collapse: twice the usual drop, and significant, still gates
+  const collapse = lower && pDrop < opts.alpha && dropsAtLeast(b.pass, b.n, h.pass, h.n, Math.min(100, 2 * opts.min_drop_pct));
+  if (band === "unstable" && !collapse) return withNew("unstable", { p: pDrop, dropPct: drop });
 
   if (lower && pDrop < opts.alpha && bigDrop) {
     // condition 4 (A4): at least one documentation-attributed signature; waived with one model (A6)
@@ -177,10 +181,13 @@ export function compareRuns(
   const headBy = groupBy(head, (t) => t.taskId);
   const baseBy = baseline ? groupBy(baseline, (t) => t.taskId) : new Map<string, TrialOutcome[]>();
   const ids = [...new Set([...headBy.keys(), ...reusedTasks])].sort();
-  const tasks = ids.map((id) =>
-    reusedTasks.has(id) && !headBy.has(id)
-      ? compareTask(id, baseBy.get(id) ?? [], baseBy.get(id) ?? [], models, opts, true)
-      : compareTask(id, headBy.get(id) ?? [], baseline ? (baseBy.get(id) ?? null) : null, models, opts),
+  const tasks = controlFalseDiscoveries(
+    ids.map((id) =>
+      reusedTasks.has(id) && !headBy.has(id)
+        ? compareTask(id, baseBy.get(id) ?? [], baseBy.get(id) ?? [], models, opts, true)
+        : compareTask(id, headBy.get(id) ?? [], baseline ? (baseBy.get(id) ?? null) : null, models, opts),
+    ),
+    opts.alpha,
   );
   const summary = Object.fromEntries(
     (["gating", "model_specific", "watch", "unstable", "failing_baseline", "improvement", "new_failure_mode", "unchanged"] as const).map((s) => [
@@ -189,6 +196,26 @@ export function compareRuns(
     ]),
   ) as Record<RegressionStatus, number>;
   return { tasks, models, singleModel: models.length === 1, summary, conclusion: conclusionFor(tasks, opts) };
+}
+
+/**
+ * Many tasks are tested at once, so some would cross alpha by chance: with 50 healthy tasks at
+ * alpha 0.1, a false gate on most pull requests. The Benjamini-Hochberg procedure over the tasks
+ * that ran keeps the expected share of false gates at alpha; gates that don't survive become
+ * "watch". Collapses (tiny p-values) pass untouched.
+ */
+export function controlFalseDiscoveries(tasks: TaskComparison[], alpha: number): TaskComparison[] {
+  const tested = tasks.filter((t) => !t.reused && t.p !== null && t.baseline && t.baseline.n > 0);
+  const m = tested.length;
+  if (m <= 1) return tasks;
+  const ps = tested.map((t) => t.p!).sort((a, b) => a - b);
+  let cutoff = -1;
+  ps.forEach((p, i) => {
+    if (p <= ((i + 1) / m) * alpha) cutoff = p;
+  });
+  return tasks.map((t) =>
+    (t.status === "gating" || t.status === "model_specific") && t.p !== null && t.p > cutoff ? { ...t, status: "watch", scope: null, fdrAdjusted: true } : t,
+  );
 }
 
 /** Check conclusion (6.7 as amended by A4). */

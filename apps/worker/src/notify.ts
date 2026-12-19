@@ -4,7 +4,7 @@ import type { RunRow } from "./pipeline/context";
 
 export interface WebhookPayload {
   event: "run.completed" | "run.failed";
-  run: { id: string; project: string; kind: string; status: string; conclusion: string | null; title?: string | null; counts?: unknown; cost_usd: number };
+  run: { id: string; project: string; kind: string; status: string; conclusion: string | null; title?: string | null; counts?: unknown; error?: string | null; cost_usd: number };
   sent_at: string;
 }
 
@@ -12,7 +12,18 @@ export function runEventPayload(run: RunRow): WebhookPayload {
   const s = (run.summary ?? {}) as Record<string, any>;
   return {
     event: run.status === "failed" ? "run.failed" : "run.completed",
-    run: { id: run.id, project: run.projectId, kind: run.kind, status: run.status, conclusion: run.conclusion, title: s.check?.title ?? null, counts: s.counts ?? null, cost_usd: run.costUsd },
+    // sent from the report stage, before the run row flips to completed: report the outcome, not "running"
+    run: {
+      id: run.id,
+      project: run.projectId,
+      kind: run.kind,
+      status: run.status === "failed" ? "failed" : "completed",
+      conclusion: run.conclusion,
+      title: s.check?.title ?? null,
+      counts: s.counts ?? null,
+      ...(run.status === "failed" ? { error: run.error } : {}),
+      cost_usd: run.costUsd,
+    },
     sent_at: new Date().toISOString(),
   };
 }

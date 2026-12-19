@@ -76,7 +76,7 @@ export async function runAction(a: ActionEnv): Promise<number> {
       log(`::error::Silmas run ${result.status}${result.error ? `: ${result.error}` : ""}`);
       return 3;
     }
-    const code = exitFor(failOn, result.conclusion, (result.counts?.failed ?? 0) > 0);
+    const code = exitFor(failOn, result.conclusion, (result.failures?.tasks ?? 0) > 0);
     if (code) log(`::error::Silmas found documentation regressions (${findings.length} findings)`);
     return code;
   } catch (e) {

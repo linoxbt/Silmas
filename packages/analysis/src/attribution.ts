@@ -392,6 +392,8 @@ export function clusterFindings(
   attributions: Attribution[],
   totals: Map<string, Map<string, number>>, // taskId -> model -> head repeats (non-ENV_ERROR)
   scopeOf: (signature: string, taskId: string) => FindingCluster["scope"],
+  /** every failing trial, by `${taskId}|${model}|${signature}`: only a sample of them is explained */
+  failingCounts?: Map<string, number>,
 ): FindingCluster[] {
   const groups = new Map<string, Attribution[]>();
   for (const a of attributions) {
@@ -408,7 +410,13 @@ export function clusterFindings(
       models[a.model] ??= { failing: 0, total: 0 };
       models[a.model]!.failing++;
     }
-    for (const m of Object.keys(models)) models[m]!.total = taskIds.reduce((s, t) => s + (totals.get(t)?.get(m) ?? 0), 0);
+    for (const m of Object.keys(models)) {
+      models[m]!.total = taskIds.reduce((s, t) => s + (totals.get(t)?.get(m) ?? 0), 0);
+      if (failingCounts) {
+        const all = taskIds.reduce((s, t) => s + (failingCounts.get(`${t}|${m}|${as[0]!.signature}`) ?? 0), 0);
+        models[m]!.failing = Math.max(models[m]!.failing, all);
+      }
+    }
     const best = [...as].sort((x, y) => (y.explanation?.confidence ?? -1) - (x.explanation?.confidence ?? -1))[0]!;
     out.push({
       id: "",

@@ -103,7 +103,9 @@ describe("gating rule (A4, A6)", () => {
   it("watch items, unstable and failing baselines, and improvements", () => {
     const m = ["a/x"];
     expect(compareTask("t", trials("t", "a/x", 3, 2), trials("t", "a/x", 5, 0), m).status).toBe("watch");
-    expect(compareTask("t", trials("t", "a/x", 0, 5), trials("t", "a/x", 5, 5), m).status).toBe("unstable");
+    expect(compareTask("t", trials("t", "a/x", 2, 3), trials("t", "a/x", 5, 5), m).status).toBe("unstable");
+    // audit B17: a collapse on a flaky baseline (50% -> 0%) still gates
+    expect(compareTask("t", trials("t", "a/x", 0, 10), trials("t", "a/x", 10, 10), m).status).toBe("gating");
     expect(compareTask("t", trials("t", "a/x", 0, 5), trials("t", "a/x", 1, 9), m).status).toBe("failing_baseline");
     expect(compareTask("t", trials("t", "a/x", 5, 0), trials("t", "a/x", 3, 7, "OLD"), m).status).toBe("improvement");
   });
@@ -165,5 +167,23 @@ describe("impacted-task selection (6.8)", () => {
     });
     expect(s.selected.map((x) => x.taskId)).toEqual(["d"]);
     expect(s.reused).toEqual(["a", "b", "c"]);
+  });
+});
+
+describe("audit B17: false discovery control across tasks", () => {
+  it("demotes a borderline gate among many healthy tasks, keeps a collapse", () => {
+    const head: TrialOutcome[] = [];
+    const base: TrialOutcome[] = [];
+    for (let i = 0; i < 30; i++) {
+      head.push(...trials(`ok${i}`, "a/x", 9, 1));
+      base.push(...trials(`ok${i}`, "a/x", 19, 1));
+    }
+    head.push(...trials("borderline", "a/x", 6, 4), ...trials("collapse", "a/x", 0, 10));
+    base.push(...trials("borderline", "a/x", 19, 1), ...trials("collapse", "a/x", 20, 0));
+    const run = compareRuns(head, base);
+    const by = (id: string) => run.tasks.find((t) => t.taskId === id)!;
+    expect(by("collapse").status).toBe("gating");
+    expect(by("borderline").status).toBe("watch");
+    expect(by("borderline").fdrAdjusted).toBe(true);
   });
 });

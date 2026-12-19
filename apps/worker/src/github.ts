@@ -1,4 +1,4 @@
-import { and, eq, findings, githubInstallations, projects, type Db } from "@silmas/db";
+import { and, eq, findings, githubInstallations, projects, runs, type Db } from "@silmas/db";
 import { LocalKms, type Kms } from "@silmas/core";
 import { appFromConfig, completeCheckRun, GitHubApp, GitHubTarballSource, loadGitHubAppConfig, suggestionComment, type GitHubRunContext } from "@silmas/github";
 import type { RunRow } from "./pipeline/context";
@@ -19,8 +19,11 @@ export async function contextFromProject(app: GitHubApp, db: Db, run: RunRow): P
   const inst = insts.find((i) => i.repos.some((r) => r.toLowerCase() === repo.toLowerCase())) ?? (insts.length === 1 ? insts[0] : undefined);
   if (!inst) return undefined;
   const client = await app.installation(inst.installationId);
+  const baseRef = (run.summary as { baseRef?: string | null } | null)?.baseRef || project.defaultBranch;
   const headSha = run.headSha ?? (await client.commitSha(repo, run.ref ?? project.defaultBranch));
-  const baseSha = run.baseSha ?? (await client.commitSha(repo, project.defaultBranch));
+  const baseSha = run.baseSha ?? (await client.commitSha(repo, baseRef));
+  // pin the commits: a run resumed by a fresh worker must test the same code even if the branch moved
+  if (!run.headSha || !run.baseSha) await db.update(runs).set({ headSha, baseSha }).where(eq(runs.id, run.id));
   return { installationId: inst.installationId, repo, headSha, baseSha };
 }
 
@@ -45,7 +48,12 @@ export function githubSource(app: GitHubApp, fallback?: SourceProvider, db?: Db)
       let gh = ctxOf(run);
       if (!gh && db) {
         if (!derived.has(run.id)) derived.set(run.id, contextFromProject(app, db, run));
-        gh = await derived.get(run.id);
+        gh = await derived.get(run.id)!.catch((e) => {
+          derived.delete(run.id);
+          throw e;
+        });
+        // nothing found yet (the App was not installed): ask again next time instead of caching the miss
+        if (!gh) derived.delete(run.id);
       }
       if (!gh) {
         if (fallback) return fallback.checkout(run, which);

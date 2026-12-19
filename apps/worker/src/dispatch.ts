@@ -1,4 +1,5 @@
-import { onNetlify, signDispatch } from "@silmas/core";
+import { LocalKms, onNetlify, signDispatch, type Kms } from "@silmas/core";
+import { deliverRunWebhooks } from "./notify";
 import { and, eq, gt, inArray, isNull, lt, not, or, runs, sql, type Db } from "@silmas/db";
 import { executeRun, MAX_CONTINUATIONS } from "./pipeline/execute";
 import { productionDeps, productionHandlers, runtimeHooks } from "./runtime";
@@ -113,13 +114,23 @@ export async function failAbandonedRuns(db: Db, exceptRunId?: string, now = Date
   return (await sweepRuns(db, { exceptRunId, now })).failed;
 }
 
-/** Tell GitHub (and any other hook) that the run failed; reporting problems never hide the run's own error. */
+/** Tell GitHub, and the project's webhooks, that the run failed; reporting problems never hide the run's own error. */
 async function reportFailure(db: Db, runId: string) {
   const run = await db.query.runs.findFirst({ where: eq(runs.id, runId) });
-  if (!run || run.status !== "failed" || !runtimeHooks.onFailed) return;
+  if (!run || run.status !== "failed") return;
   try {
-    await runtimeHooks.onFailed(run, run.error ?? "unknown error");
+    await runtimeHooks.onFailed?.(run, run.error ?? "unknown error");
   } catch (e) {
-    console.error(`could not report failed run ${runId}`, e);
+    console.error(`could not report failed run ${runId} to GitHub`, e);
+  }
+  const kms = kmsOrUndefined();
+  if (kms) await deliverRunWebhooks(db, kms, run).catch((e) => console.error(`could not deliver run.failed for ${runId}`, e));
+}
+
+function kmsOrUndefined(): Kms | undefined {
+  try {
+    return new LocalKms();
+  } catch {
+    return undefined;
   }
 }

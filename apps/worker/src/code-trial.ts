@@ -1,4 +1,5 @@
 import { spawn } from "node:child_process";
+import { agentErrorKind, usageFromError } from "./agent-errors";
 import { hostedMode, type ProfileConfig } from "@silmas/core";
 import { mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -151,8 +152,13 @@ export async function runCodeTrial(input: CodeTrialInput): Promise<TrialResult> 
         seed: `${trialId}:${input.repeat}`,
       });
     } catch (e) {
-      const detail = e instanceof Error ? e.message : String(e);
-      return finish(classifyTrial({ task, mode: "code", exchanges: [], envError: { cause: /abort|timeout/i.test(detail) ? "timeout" : "provider_error", detail } }));
+      usage = usageFromError(e);
+      const k = agentErrorKind(e);
+      return finish(
+        k.kind === "env"
+          ? classifyTrial({ task, mode: "code", exchanges: [], envError: { cause: k.cause, detail: k.detail } })
+          : classifyTrial({ task, mode: "code", exchanges: [], blocked: true, blockedReason: `no program written: ${k.detail}` }),
+      );
     }
     transcript = written.transcript;
     usage = written.usage;

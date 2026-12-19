@@ -38,8 +38,17 @@ export function normaliseText(s: string): string {
     .trim();
 }
 
-const chunkId = (source: string, headingPath: string[], ordinal: number) =>
-  "chk_" + createHash("sha256").update(`${source}\u0000${headingPath.join("\u0001")}\u0000${ordinal}`).digest("hex").slice(0, 20);
+/**
+ * Stable chunk id from where the chunk sits: source, heading path and position in its section. A
+ * heading path repeated in one page (two "Example" sections under one parent) adds its occurrence,
+ * so the second is not mistaken for the first and dropped; unique headings keep their old ids.
+ */
+const chunkId = (source: string, headingPath: string[], ordinal: number, occurrence = 0) =>
+  "chk_" +
+  createHash("sha256")
+    .update(`${source}\u0000${headingPath.join("\u0001")}\u0000${ordinal}${occurrence ? `\u0000${occurrence}` : ""}`)
+    .digest("hex")
+    .slice(0, 20);
 
 const slug = (s: string) => s.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
 
@@ -91,7 +100,11 @@ export function chunkMarkdown(source: string, opts: { filePath?: string; url?: s
 
   const source_ = opts.filePath ?? opts.url ?? "inline";
   const chunks: Chunk[] = [];
+  const seenPaths = new Map<string, number>();
   for (const sec of sections) {
+    const pathKey = sec.headingPath.join("\u0001");
+    const occurrence = seenPaths.get(pathKey) ?? 0;
+    seenPaths.set(pathKey, occurrence + 1);
     const slice = (a: number, b: number) => lines.slice(a - 1, b).join("\n");
     const whole = normaliseText(slice(sec.lineStart, sec.lineEnd));
     if (!whole) continue;
@@ -115,7 +128,7 @@ export function chunkMarkdown(source: string, opts: { filePath?: string; url?: s
       if (!text) return;
       const title = sec.headingPath[sec.headingPath.length - 1] ?? opts.filePath ?? "Untitled";
       chunks.push({
-        id: chunkId(source_, sec.headingPath, ordinal),
+        id: chunkId(source_, sec.headingPath, ordinal, occurrence),
         contentHash: sha256(text),
         headingPath: sec.headingPath,
         title,

@@ -132,3 +132,14 @@ describe("untrusted repository paths", () => {
     await expect(loadRepoDocs(root, { type: "repo", path: "../../etc", include: ["**/*"] } as never)).rejects.toThrow(/leaves the repository/);
   });
 });
+
+describe("audit B18: repeated headings", () => {
+  it("keeps both sections when a page repeats a heading", async () => {
+    const { chunkMarkdown } = await import("../src");
+    const md = "# Customers\n\n## Example\n\nCreate a customer with customer_name.\n\n## Notes\n\nSome notes.\n\n## Example\n\nDelete a customer by id.\n";
+    const chunks = chunkMarkdown(md, { filePath: "docs/customers.md", mdx: false });
+    const ids = chunks.map((c) => c.id);
+    expect(new Set(ids).size).toBe(ids.length);
+    expect(chunks.filter((c) => c.title === "Example")).toHaveLength(2);
+  });
+});

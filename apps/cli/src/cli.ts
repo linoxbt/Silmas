@@ -295,7 +295,7 @@ async function runRemote(args: string[], io: CliIo) {
   if (values.json) io.out(JSON.stringify({ run: result, findings }, null, 2));
   else io.out(formatRun(result, findings, `${c.url}/runs/${run.id}`));
   if (result.status !== "completed") return 3;
-  return exitFor(values["fail-on"] ?? "regression", result.conclusion, (result.counts?.failed ?? 0) > 0);
+  return exitFor(values["fail-on"] ?? "regression", result.conclusion, (result.failures?.tasks ?? 0) > 0);
 }
 
 
