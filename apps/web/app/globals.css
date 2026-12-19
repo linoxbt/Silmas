@@ -241,7 +241,7 @@ button.primary:disabled { opacity: 0.6; cursor: progress; }
 
 /* ---------- sign-in and settings ---------- */
 .login { max-width: 440px; margin: 0 auto; padding: 32px; width: 100%; }
-.login h1 { font-size: 30px; margin-bottom: 10px; }
+.login h1 { font-size: 30px; margin-bottom: 22px; }
 .github-button { display: flex; align-items: center; justify-content: center; gap: 10px; height: 44px; border-radius: 6px; background: var(--carbon); color: var(--paper); text-decoration: none; font: 500 14px var(--sans); margin: 8px 0 18px; }
 .github-button:hover { background: #000; }
 .github-button:focus-visible, .button-link:focus-visible { outline: 2px solid var(--carbon); outline-offset: 2px; }
