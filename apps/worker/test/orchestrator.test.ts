@@ -108,7 +108,8 @@ describe("phase 7: the full pipeline on the golden suite", () => {
   it("a run where one model could not be reached is neutral, even when the other passed everything", async () => {
     const { orgId, project } = await seedProject(db);
     const deps = { db, blobs: new MemoryBlobStore() };
-    const broken = { plan: async () => { throw new Error("This request would exceed your available credits"); } };
+    let calls = 0;
+    const broken = { plan: async () => { calls++; throw new Error("This request would exceed your available credits"); } };
     const handlers = createStageHandlers({
       source: directorySource(GOLDEN_ROOT, GOLDEN_ROOT),
       modelOverride: offline,
@@ -121,6 +122,11 @@ describe("phase 7: the full pipeline on the golden suite", () => {
     expect(final.conclusion).toBe("neutral");
     expect((final.summary as any).check.title).toMatch(/Could not evaluate/);
     expect((final.summary as any).check.summary).toMatch(/available credits/);
+    // a model out of credit is stopped after a few trials, not retried across all 20 tasks
+    expect(calls).toBeLessThanOrEqual(8);
+    expect(Object.keys((final.summary as any).unavailableProfiles)).toEqual(["gpt-plan"]);
+    expect((final.summary as any).skippedUnavailable).toBeGreaterThan(10);
+    expect((final.summary as any).check.summary).toMatch(/Stopped early for gpt-plan/);
   }, 120_000);
 
   it("a run out of time starts no more trials and reports that it could not evaluate", async () => {

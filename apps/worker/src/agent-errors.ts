@@ -23,3 +23,13 @@ export function usageFromError(e: unknown): { inputTokens: number; outputTokens:
   const u = (e as { usage?: { inputTokens?: number; outputTokens?: number } } | undefined)?.usage;
   return { inputTokens: u?.inputTokens ?? 0, outputTokens: u?.outputTokens ?? 0 };
 }
+
+/**
+ * An environment error that retrying will not fix soon: the account is out of credit or quota, the key is
+ * rejected, or the model does not exist. Rate limits, timeouts and outages are transient and do not count.
+ */
+export function isHardProviderFailure(detail: string | null | undefined): boolean {
+  if (!detail) return false;
+  if (/rate.?limit|too many requests|overloaded|timed? ?out|timeout/i.test(detail)) return false;
+  return /credits?\b|quota|insufficient|billing|payment required|api key|unauthori[sz]ed|forbidden|invalid.{0,20}key|no such model|model.{0,30}(not found|does not exist)|\b40[123]\b/i.test(detail);
+}

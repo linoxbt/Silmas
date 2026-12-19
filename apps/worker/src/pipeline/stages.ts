@@ -68,6 +68,7 @@ import { AiSdkCodeAgent, isReferenceModel, resolveModel, type PlanAgent } from "
 import { evidenceFromTrial } from "../attribute";
 import { startLocalExecution, type LocalExecution } from "../local";
 import { type TrialResult } from "../trial";
+import { isHardProviderFailure } from "../agent-errors";
 import { assertCodeModeAllowed, runTrial } from "../code-trial";
 import { ContinueLater, executeRun, MAX_CONTINUATIONS } from "./execute";
 import { handlersFrom, type PipelineDeps, type RunRow, type StageContext, type StageHandlers } from "./context";
@@ -95,6 +96,8 @@ export interface RunServices {
   concurrencyByProvider?: Record<string, number>;
   /** first retry wait for a trial a provider refused; later waits triple. Default 1000 (3s, 9s, 27s). */
   retryBaseMs?: number;
+  /** Trials in a row a profile may fail for good (no credit, bad key) before its other trials are skipped. */
+  hardFailureLimit?: number;
   /** epoch ms after which no new trial starts (hosts that stop long runs, such as Netlify's 15 minutes) */
   deadlineAt?: number;
   /** max concurrent trials per provider (spec 11.1 queues) */
@@ -571,10 +574,24 @@ async function trials(ctx: Ctx) {
       taskId: trialsT.taskId,
       profileId: trialsT.profileId,
       repeat: trialsT.repeat,
+      verdict: trialsT.verdict,
+      detail: trialsT.primaryCause,
     })
     .from(trialsT)
     .where(eq(trialsT.runId, ctx.run.id));
   const done = new Set(already.map((t) => `${t.taskId}|${t.profileId}|${t.repeat}`));
+  // A model that keeps failing for a reason retries can't fix (no credit, rejected key, unknown model) is
+  // stopped after a few trials instead of spending the run's time on hundreds of doomed attempts. A resumed
+  // run carries the count over: a profile whose saved trials are all hard failures stays stopped.
+  const HARD_FAILURE_LIMIT = ctx.services.hardFailureLimit ?? 3;
+  const hardFailures = new Map<string, number>();
+  const unavailable = new Map<string, string>();
+  for (const p of new Set(already.map((t) => t.profileId))) {
+    const mine = already.filter((t) => t.profileId === p);
+    if (mine.length >= HARD_FAILURE_LIMIT && mine.every((t) => t.verdict === "ENV_ERROR" && isHardProviderFailure(t.detail)))
+      unavailable.set(p, mine[0]!.detail ?? "provider error");
+  }
+  let skippedUnavailable = 0;
   const exec = await (ctx.services.execution ?? ((s, c) => defaultExecution(ctx, ctx.run.projectId, s, c, configFrom)))(snapshot, config);
   const limits = new Map<string, ReturnType<typeof limiter>>();
   const lim = (model: string) => {
@@ -625,6 +642,10 @@ async function trials(ctx: Ctx) {
                 skippedForBudget++;
                 return;
               }
+              if (unavailable.has(profile.id)) {
+                skippedUnavailable++;
+                return;
+              }
               let r: TrialResult | undefined;
               for (let attempt = 0; attempt < 4; attempt++) {
                 // providers refuse bursts (rate limits, credit held for requests in flight): wait 3s, 9s, 27s
@@ -647,7 +668,15 @@ async function trials(ctx: Ctx) {
                   codeAgent: modelEnv && !isReferenceModel(profile.model) ? new AiSdkCodeAgent((id) => resolveModel(id, modelEnv)) : undefined,
                 });
                 if (r.classification.verdict !== "ENV_ERROR") break;
+                // the provider refused for good: retrying the same trial only burns time
+                if (isHardProviderFailure(r.classification.primaryCause)) break;
+                if (unavailable.has(profile.id)) break;
               }
+              if (r!.classification.verdict === "ENV_ERROR" && isHardProviderFailure(r!.classification.primaryCause)) {
+                const n = (hardFailures.get(profile.id) ?? 0) + 1;
+                hardFailures.set(profile.id, n);
+                if (n >= HARD_FAILURE_LIMIT && !unavailable.has(profile.id)) unavailable.set(profile.id, r!.classification.primaryCause);
+              } else if (r!.classification.verdict !== "ENV_ERROR") hardFailures.set(profile.id, 0);
               const trialCost = priceOf(profile.model, ctx.services.prices, r!.usage);
               // the trial, its spend and the run's running cost are written together, so a crash loses none
               if (!(await persistTrial(ctx, r!, task, profile, trialCost))) return;
@@ -667,6 +696,16 @@ async function trials(ctx: Ctx) {
   }
   // out of time with trials left: hand the run to a fresh worker, which resumes where this one stopped
   if (skippedForTime && ctx.continueRun && ctx.run.continuations < MAX_CONTINUATIONS) throw new ContinueLater(`${skippedForTime} trials left when this worker's time ran out`);
+  if (unavailable.size)
+    await ctx.db
+      .update(runs)
+      .set({
+        summary: sql`coalesce(${runs.summary}, '{}'::jsonb) || ${JSON.stringify({
+          unavailableProfiles: Object.fromEntries([...unavailable].map(([id, why]) => [id, why.slice(0, 300)])),
+          skippedUnavailable,
+        })}::jsonb`,
+      })
+      .where(eq(runs.id, ctx.run.id));
   if (skippedForBudget)
     await ctx.db
       .update(runs)
@@ -679,6 +718,7 @@ async function trials(ctx: Ctx) {
     resumedSkipped: done.size,
     skippedForTime,
     skippedForBudget,
+    skippedUnavailable,
     tokensIn,
     tokensOut,
     costUsd: cost,
@@ -1086,7 +1126,11 @@ async function report(ctx: Ctx) {
     const top = [...envErrors.reduce((m, t) => m.set(t.detail ?? t.cause ?? "unknown", (m.get(t.detail ?? t.cause ?? "unknown") ?? 0) + 1), new Map<string, number>())].sort((a, b) => b[1] - a[1])[0]!;
     check.conclusion = "neutral";
     check.title = `Could not evaluate: ${envErrors.length}/${env.length} trials hit environment errors`;
-    check.summary = `Silmas could not observe the agents for this change, so it reports nothing about the docs.\n\nMost common cause (${top[1]} trials): ${top[0]}`;
+    const unavailableProfiles = (run.summary as { unavailableProfiles?: Record<string, string> } | null)?.unavailableProfiles ?? {};
+    const stopped = Object.keys(unavailableProfiles);
+    check.summary = `Silmas could not observe the agents for this change, so it reports nothing about the docs.\n\nMost common cause (${top[1]} trials): ${top[0]}${
+      stopped.length ? `\n\nStopped early for ${stopped.join(", ")}: the provider refused for a reason retrying won't fix (credit, key or model), so the remaining trials for ${stopped.length === 1 ? "that profile" : "those profiles"} were skipped.` : ""
+    }`;
     check.annotations = [];
   }
   const noBaseline = (run.summary as { noBaseline?: string } | null)?.noBaseline;
