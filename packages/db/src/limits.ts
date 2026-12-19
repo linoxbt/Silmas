@@ -55,3 +55,21 @@ export async function admitRun(db: Db, orgId: string, limits: RunLimits = runLim
   }
   return { ok: true };
 }
+
+/**
+ * Check the limits and create the run in one step. Concurrent requests for one organization are
+ * serialized by a transaction-scoped advisory lock, so two of them can't both see room for one more run.
+ */
+export async function admitAndCreateRun(
+  db: Db,
+  values: typeof runs.$inferInsert,
+  limits: RunLimits = runLimitsFromEnv(),
+): Promise<{ ok: true; run: typeof runs.$inferSelect } | { ok: false; reason: string }> {
+  return db.transaction(async (tx) => {
+    await tx.execute(sql`select pg_advisory_xact_lock(hashtext(${"silmas-admit:" + values.orgId}))`);
+    const admit = await admitRun(tx as unknown as Db, values.orgId, limits);
+    if (!admit.ok) return admit;
+    const [run] = await tx.insert(runs).values(values).returning();
+    return { ok: true as const, run: run! };
+  });
+}

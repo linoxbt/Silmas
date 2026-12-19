@@ -10,22 +10,19 @@ import type { GitHubApp } from "./client";
  */
 export class GitHubTarballSource {
   private dirs = new Map<string, Promise<string>>();
+  private usedAt = new Map<string, number>();
   constructor(
     private app: GitHubApp,
     private root?: string,
-    /** Checkouts kept on disk; older ones are deleted so a warm worker's disk doesn't fill up. */
-    private keep = 6,
+    /** Temporary checkouts kept on disk; older ones are deleted so a warm worker's disk doesn't fill up. */
+    private keep = 4,
   ) {}
 
   async checkout(installationId: number, repo: string, sha: string): Promise<string> {
     const key = `${repo}@${sha}`;
+    this.usedAt.set(key, Date.now());
     if (!this.dirs.has(key)) {
-      while (this.dirs.size >= this.keep) {
-        const [oldKey, oldDir] = this.dirs.entries().next().value!;
-        this.dirs.delete(oldKey);
-        // a temp checkout goes with its folder; a checkout under a fixed root keeps the root
-        void oldDir.then((d) => rm(this.root ? d : dirname(d), { recursive: true, force: true })).catch(() => {});
-      }
+      this.evict();
       this.dirs.set(
         key,
         (async () => {
@@ -50,6 +47,24 @@ export class GitHubTarballSource {
     }
     return this.dirs.get(key)!;
   }
+
+  /**
+   * Drop the least recently used temporary checkouts over the limit. A checkout used in the last
+   * half hour may still be read by a run in this process, so it is never deleted; the limit can be
+   * exceeded briefly instead. Checkouts under a fixed root (SILMAS_CHECKOUT_DIR) are shared between
+   * processes and left on disk.
+   */
+  private evict() {
+    const busySince = Date.now() - 30 * 60_000;
+    const idle = [...this.dirs.keys()].filter((k) => (this.usedAt.get(k) ?? 0) < busySince).sort((a, b) => this.usedAt.get(a)! - this.usedAt.get(b)!);
+    while (this.dirs.size >= this.keep && idle.length) {
+      const k = idle.shift()!;
+      const dir = this.dirs.get(k)!;
+      this.dirs.delete(k);
+      this.usedAt.delete(k);
+      if (!this.root) void dir.then((d) => rm(dirname(d), { recursive: true, force: true })).catch(() => {});
+    }
+  }
 }
 
 /**
@@ -57,9 +72,12 @@ export class GitHubTarballSource {
  * not with the tar command, which serverless runtimes may not have. Handles ustar prefixes, pax and
  * GNU long names; skips links and anything that would land outside `dir`.
  */
-const MAX_TARBALL_BYTES = Number(process.env.SILMAS_MAX_REPO_MB ?? 100) * 1e6;
-/** Unpacked size limit, so a small archive can't expand into gigabytes in memory. */
-const MAX_UNPACKED_BYTES = MAX_TARBALL_BYTES * 8;
+const MAX_TARBALL_BYTES = Number(process.env.SILMAS_MAX_REPO_MB ?? 50) * 1e6;
+/**
+ * Unpacked size limit, so a small archive can't expand into gigabytes in memory or fill /tmp (512 MB
+ * on Netlify functions).
+ */
+const MAX_UNPACKED_BYTES = Math.min(MAX_TARBALL_BYTES * 8, Number(process.env.SILMAS_MAX_UNPACKED_MB ?? 300) * 1e6);
 
 export async function extract(tgz: Buffer, dir: string): Promise<void> {
   let buf: Buffer;

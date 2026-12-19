@@ -12,7 +12,8 @@ import { Badge, Shell, ago } from "@/components";
 
 export const dynamic = "force-dynamic";
 
-export default async function ProjectPage({ params }: { params: Promise<{ id: string }> }) {
+export default async function ProjectPage({ params, searchParams }: { params: Promise<{ id: string }>; searchParams: Promise<{ error?: string }> }) {
+  const { error } = await searchParams;
   const { id } = await params;
   const viewer = await requireViewer();
   const data = await projectPage(appDeps().db, viewer, id);
@@ -46,6 +47,12 @@ export default async function ProjectPage({ params }: { params: Promise<{ id: st
           </form>
         )}
       </div>
+
+      {error && (
+        <div className="notice error" role="alert">
+          <p>{error}</p>
+        </div>
+      )}
 
       {!runnable && (
         <div className="notice error">

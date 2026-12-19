@@ -227,6 +227,8 @@ async function loadRun(ctx: Ctx): Promise<LoadedRun> {
         };
       })(),
     );
+  // a load that failed (a transient checkout or database error) must not fail every retry on this worker
+  loaded.get(key)!.catch(() => loaded.delete(key));
   return loaded.get(key)!;
 }
 

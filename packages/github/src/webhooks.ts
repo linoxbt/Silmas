@@ -1,5 +1,5 @@
 import { newId, parseConfig, verifyHmacSha256, type SilmasConfig } from "@silmas/core";
-import { admitRun, and, eq, githubInstallations, inboundDeliveries, memberships, ne, projects, runs, sql, users, type Db } from "@silmas/db";
+import { admitAndCreateRun, and, eq, githubInstallations, inboundDeliveries, memberships, ne, projects, runs, sql, users, type Db } from "@silmas/db";
 import type { GitHubApp, InstallationClient } from "./client";
 import { ensureInstallationOrg, type GitHubAppConfig } from "./app-config";
 import { CHECK_RUN_NAME } from "./checks";
@@ -255,22 +255,11 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
     if (!files.some((f) => matchesAny(f.filename, config.triggers.pull_request!.paths))) return { status: 200, action: "no_matching_paths" };
   }
   // spending and concurrency limits: a PR still gets a visible, neutral check saying why it was skipped
-  const admit = await admitRun(deps.db, project.orgId);
-  if (!admit.ok) {
-    if (s.kind === "pr")
-      await gh.createCheckRun(s.repo, {
-        name: CHECK_RUN_NAME,
-        head_sha: s.headSha,
-        status: "completed",
-        conclusion: "neutral",
-        output: { title: "Skipped: usage limit reached", summary: `Silmas did not run on this commit: ${admit.reason}. Re-run this check later.` },
-      });
-    return { status: 200, action: "limit_reached" };
-  }
   const runId = newId("run");
   const github: GitHubRunContext = { installationId: s.installationId, repo: s.repo, headSha: s.headSha, baseSha: s.baseSha };
-  // the run row comes first, keyed to the delivery, so a failure below never orphans a check run
-  await deps.db.insert(runs).values({
+  // the run row comes first, keyed to the delivery, so a failure below never orphans a check run;
+  // the limits are checked and the row created under one lock, so concurrent pushes can't overshoot
+  const admit = await admitAndCreateRun(deps.db, {
     id: runId,
     orgId: project.orgId,
     projectId: project.id,
@@ -283,6 +272,17 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
     prNumber: s.prNumber ?? null,
     summary: { github, ...(s.deliveryId ? { deliveryId: s.deliveryId } : {}), ...(s.fork ? { fork: true } : {}) },
   });
+  if (!admit.ok) {
+    if (s.kind === "pr")
+      await gh.createCheckRun(s.repo, {
+        name: CHECK_RUN_NAME,
+        head_sha: s.headSha,
+        status: "completed",
+        conclusion: "neutral",
+        output: { title: "Skipped: usage limit reached", summary: `Silmas did not run on this commit: ${admit.reason}. Re-run this check later.` },
+      });
+    return { status: 200, action: "limit_reached" };
+  }
   if (s.kind === "pr") {
     let check: { id: number };
     try {

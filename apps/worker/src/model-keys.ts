@@ -1,5 +1,5 @@
-import { hostedMode, openSecret, type Kms } from "@silmas/core";
-import { and, eq, inArray, orgs, profiles as profilesT, secrets, type Db } from "@silmas/db";
+import { hostedMode, newId, openSecret, type Kms } from "@silmas/core";
+import { admitRun, and, eq, inArray, orgs, profiles as profilesT, runLimitsFromEnv, secrets, usageEvents, type Db } from "@silmas/db";
 import { AiSdkPlanAgent, isReferenceModel, resolveModel, suggestTasksWithModel, type ModelSuggestion, type PlanAgent } from "@silmas/agents";
 
 /** Project secrets with these names are model provider keys: used by the worker, never by agents. */
@@ -76,5 +76,17 @@ export async function suggestTasksForProject(
   if (!model) return null;
   const env = await modelEnvFor(db, kms, project.id, project.orgId);
   if (!hasModelKey(env)) return null;
-  return suggestTasksWithModel(resolveModel(model, env), input);
+  // held to the organization's daily budget, and billed to it, like a run
+  const admit = await admitRun(db, project.orgId, { ...runLimitsFromEnv(), maxActiveRuns: 0 });
+  if (!admit.ok) throw new Error(admit.reason);
+  return suggestTasksWithModel(resolveModel(model, env), {
+    ...input,
+    onUsage: async (u) => {
+      const { priceOf } = await import("./pipeline/stages");
+      await db
+        .insert(usageEvents)
+        .values({ id: newId("use"), orgId: project.orgId, runId: null, trials: 0, tokens: u.inputTokens + u.outputTokens, costUsd: priceOf(model, undefined, u) })
+        .catch((e) => console.error("could not record suggestion usage", e));
+    },
+  });
 }

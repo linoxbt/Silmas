@@ -29,6 +29,9 @@ export class LocalKms implements Kms {
   private master: Buffer;
   constructor(masterKey = process.env.SILMAS_MASTER_KEY ?? "") {
     // a key id names a key in a cloud KMS; it is not secret, so it is never used as key material
+    if (!masterKey && process.env.KMS_KEY_ID)
+      // older deployments kept the key material in KMS_KEY_ID: say exactly how to keep their secrets readable
+      throw new Error("KMS_KEY_ID is no longer read as the master key. Set SILMAS_MASTER_KEY to the same value to keep existing secrets readable");
     if (!masterKey) throw new Error("SILMAS_MASTER_KEY is required to store secrets");
     if (masterKey.length < 32) console.warn("SILMAS_MASTER_KEY is shorter than 32 characters; use a long random value");
     this.master = createHash("sha256").update(masterKey).digest();

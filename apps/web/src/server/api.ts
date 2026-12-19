@@ -17,7 +17,7 @@ import {
   type TaskSpec,
 } from "@silmas/core";
 import {
-  admitRun,
+  admitAndCreateRun, admitRun,
   and,
   cancelRun,
   lt,
@@ -229,23 +229,19 @@ export function createApi(deps: ApiDeps) {
         const b = await body(req, CreateRun);
         const project = await projectFor(deps, p, b.project);
         const kind: RunKind = b.mode === "pr" ? "pr" : b.ref === project.defaultBranch ? "baseline" : "manual";
-        const admit = await admitRun(db, project.orgId);
-        if (!admit.ok) throw new HttpError(429, "limit_reached", admit.reason);
-        const [row] = await db
-          .insert(runs)
-          .values({
-            id: newId("run"),
-            orgId: project.orgId,
-            projectId: project.id,
-            trigger: "api",
-            kind,
-            repeats: b.repeats ?? (kind === "pr" ? 5 : 10),
-            ref: b.ref,
-            summary: { docsUrl: b.docs_url ?? null, baseRef: b.base_ref ?? project.defaultBranch },
-          })
-          .returning();
-        await deps.enqueueRun(row!.id);
-        return json(202, runView(row!));
+        const created = await admitAndCreateRun(db, {
+          id: newId("run"),
+          orgId: project.orgId,
+          projectId: project.id,
+          trigger: "api",
+          kind,
+          repeats: b.repeats ?? (kind === "pr" ? 5 : 10),
+          ref: b.ref,
+          summary: { docsUrl: b.docs_url ?? null, baseRef: b.base_ref ?? project.defaultBranch },
+        });
+        if (!created.ok) throw new HttpError(429, "limit_reached", created.reason);
+        await deps.enqueueRun(created.run.id);
+        return json(202, runView(created.run));
       },
     ],
     [

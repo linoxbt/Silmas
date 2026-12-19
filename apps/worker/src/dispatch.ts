@@ -1,6 +1,6 @@
 import { hostedMode, lastDue, LocalKms, newId, onNetlify, signDispatch, type BlobStore, type Kms } from "@silmas/core";
 import { deliverRunWebhooks } from "./notify";
-import { admitRun, and, eq, gt, gte, inArray, isNotNull, isNull, lt, not, or, projects, runs, sql, trials, type Db } from "@silmas/db";
+import { admitRun, and, eq, gt, gte, httpExchanges, inArray, isNotNull, isNull, lt, not, or, projects, runs, sql, trials, type Db } from "@silmas/db";
 import { executeRun, MAX_CONTINUATIONS } from "./pipeline/execute";
 import { productionDeps, productionHandlers, runtimeHooks } from "./runtime";
 import { installGitHubIntegration } from "./github";
@@ -185,22 +185,24 @@ export async function pruneOldTranscripts(db: Db, blobs: BlobStore, o: { now?: n
     .select({ id: trials.id, key: trials.transcriptKey })
     .from(trials)
     .where(and(isNotNull(trials.transcriptKey), lt(trials.createdAt, cutoff)))
-    .limit(o.batch ?? 40);
+    .limit(o.batch ?? 20);
+  // the recorded steps of each trial, so every traffic blob is found (a trial may take up to 100 steps)
+  const steps = old.length
+    ? await db
+        .select({ trialId: httpExchanges.trialId, step: httpExchanges.step })
+        .from(httpExchanges)
+        .where(inArray(httpExchanges.trialId, old.map((t) => t.id)))
+    : [];
+  // Each trial is cleared as soon as its blobs are gone, and its deletes run in parallel: the scheduled
+  // function has 30 seconds, and a timeout must not leave the same trials to be retried forever.
   for (const t of old) {
-    await blobs.delete(t.key!);
-    // a trial records at most a few dozen requests (expect.max_requests)
-    for (let step = 0; step < 25; step++) await blobs.delete(`traffic/${t.id}/${String(step).padStart(3, "0")}.json`);
+    const keys = new Set([t.key!]);
+    const recorded = steps.filter((x) => x.trialId === t.id).map((x) => x.step ?? 0);
+    const last = Math.max(24, ...recorded);
+    for (let step = 0; step <= last; step++) keys.add(`traffic/${t.id}/${String(step).padStart(3, "0")}.json`);
+    await Promise.all([...keys].map((k) => blobs.delete(k)));
+    await db.update(trials).set({ transcriptKey: null }).where(eq(trials.id, t.id));
   }
-  if (old.length)
-    await db
-      .update(trials)
-      .set({ transcriptKey: null })
-      .where(
-        inArray(
-          trials.id,
-          old.map((t) => t.id),
-        ),
-      );
   return { pruned: old.length };
 }
 

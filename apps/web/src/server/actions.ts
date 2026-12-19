@@ -7,7 +7,7 @@ import { appDeps } from "./deps";
 import { deleteSecret, putSecret, recordFeedback, viewerForToken } from "./dashboard";
 import { requireViewer, SESSION_COOKIE } from "./session";
 import { deleteSession, SESSION_PREFIX, switchSessionOrg } from "@silmas/github";
-import { and, apiTokens, eq, projects, runs } from "@silmas/db";
+import { admitAndCreateRun, and, apiTokens, eq, projects, runs } from "@silmas/db";
 import { newId, TOKEN_DEFAULT_DAYS, type RunKind, type Scope } from "@silmas/core";
 import { issueApiToken } from "./api";
 import { canAdmin, canRun, coverageProblem, repoCoverage } from "./github";
@@ -122,8 +122,8 @@ export async function createProject(_prev: ProjectFormState | undefined, form: F
     .returning();
   if (!row) return { field: "slug", error: `A project called ${slug} already exists in this organization.` };
   if (repo && form.get("run") === "on") {
-    const runId = await queueRun(viewer.orgId, row.id, branch, "baseline");
-    redirect(`/runs/${runId}`);
+    const q = await queueRun(viewer.orgId, row.id, branch, "baseline");
+    redirect("runId" in q ? `/runs/${q.runId}` : `/projects/${slug}?error=${encodeURIComponent(q.error)}`);
   }
   revalidatePath("/projects");
   redirect(`/projects/${slug}`);
@@ -131,10 +131,10 @@ export async function createProject(_prev: ProjectFormState | undefined, form: F
 
 async function queueRun(orgId: string, projectId: string, ref: string, kind: RunKind) {
   const deps = appDeps();
-  const [run] = await deps.db
-    .insert(runs)
-    .values({ id: newId("run"), orgId, projectId, trigger: "manual", kind, repeats: 10, ref, summary: { docsUrl: null, baseRef: ref } })
-    .returning();
+  // the dashboard is held to the same concurrency and spending limits as the API and webhooks
+  const created = await admitAndCreateRun(deps.db, { id: newId("run"), orgId, projectId, trigger: "manual", kind, repeats: 10, ref, summary: { docsUrl: null, baseRef: ref } });
+  if (!created.ok) return { error: `Silmas did not start the run: ${created.reason}.` };
+  const run = created.run;
   try {
     await deps.enqueueRun(run!.id);
   } catch (e) {
@@ -143,7 +143,7 @@ async function queueRun(orgId: string, projectId: string, ref: string, kind: Run
       .set({ status: "failed", error: `setup: ${e instanceof Error ? e.message : String(e)}`, finishedAt: new Date() })
       .where(eq(runs.id, run!.id));
   }
-  return run!.id;
+  return { runId: run!.id };
 }
 
 /** Point a project at another repository, from the notice on its page. */
@@ -171,6 +171,6 @@ export async function startRun(form: FormData) {
     where: and(eq(projects.id, String(form.get("project") ?? "")), eq(projects.orgId, viewer.orgId)),
   });
   if (!project || (viewer.projectId && viewer.projectId !== project.id) || !canRun(viewer)) return;
-  const runId = await queueRun(viewer.orgId, project.id, project.defaultBranch, "baseline");
-  redirect(`/runs/${runId}`);
+  const q = await queueRun(viewer.orgId, project.id, project.defaultBranch, "baseline");
+  redirect("runId" in q ? `/runs/${q.runId}` : `/projects/${project.slug}?error=${encodeURIComponent(q.error)}`);
 }

@@ -38,7 +38,16 @@ export interface ModelSuggestion {
  */
 export async function suggestTasksWithModel(
   model: unknown,
-  o: { operations: SuggestOperation[]; uncovered: Set<string>; existingIds: Set<string>; docsExcerpt?: string; server?: string; limit: number },
+  o: {
+    operations: SuggestOperation[];
+    uncovered: Set<string>;
+    existingIds: Set<string>;
+    docsExcerpt?: string;
+    server?: string;
+    limit: number;
+    /** tokens the call used, so the caller can bill them */
+    onUsage?: (u: { inputTokens: number; outputTokens: number }) => Promise<void> | void;
+  },
 ): Promise<ModelSuggestion[]> {
   const { generateText, Output } = await import("ai");
   const ops = o.operations.slice(0, 120);
@@ -54,7 +63,9 @@ export async function suggestTasksWithModel(
       "You write evaluation tasks for an API. Each task is a request a developer would give an AI coding assistant. The prompt must describe the goal, never the endpoint, field names or HTTP method, so the task tests whether the docs teach them. Mention that the API key is in API_KEY.",
     prompt,
     output: Output.object({ schema: Suggested }),
-  } as any)) as unknown as { output: z.infer<typeof Suggested> };
+  } as any)) as unknown as { output: z.infer<typeof Suggested>; totalUsage?: { inputTokens?: number; outputTokens?: number }; usage?: { inputTokens?: number; outputTokens?: number } };
+  const u = res.totalUsage ?? res.usage ?? {};
+  await o.onUsage?.({ inputTokens: u.inputTokens ?? 0, outputTokens: u.outputTokens ?? 0 });
 
   const known = new Map(ops.map((op) => [op.operationId, op]));
   const out: ModelSuggestion[] = [];
