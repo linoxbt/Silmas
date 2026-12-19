@@ -951,6 +951,22 @@ async function attribute(ctx: Ctx) {
       }),
     );
   }
+  // bill the run for the explanations, like any other model call (B15)
+  const spent = explainer.usage;
+  if (spent && (spent.inputTokens || spent.outputTokens)) {
+    const costUsd = priceOf(explainer.id, ctx.services.prices, spent);
+    await ctx.db.transaction(async (tx) => {
+      await tx.insert(usageEvents).values({
+        id: newId("use"),
+        orgId: ctx.run.orgId,
+        runId: ctx.run.id,
+        trials: 0,
+        tokens: spent.inputTokens + spent.outputTokens,
+        costUsd,
+      });
+      await tx.update(runs).set({ costUsd: sql`${runs.costUsd} + ${costUsd}` }).where(eq(runs.id, ctx.run.id));
+    });
+  }
   const totals = new Map(cmp.tasks.map((t) => [t.taskId, new Map(t.perModel.map((m) => [m.model, m.head.n]))]));
   // counts come from every failing trial, not just the two explained per group
   const modelOf = new Map(profiles.map((p) => [p.id, p.model]));

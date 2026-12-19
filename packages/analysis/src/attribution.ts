@@ -55,6 +55,8 @@ export interface ExplainInput {
 export interface Explainer {
   readonly id: string;
   explain(input: ExplainInput): Promise<Explanation>;
+  /** Tokens spent so far by a model-backed explainer, so the run can be billed for them. */
+  readonly usage?: { inputTokens: number; outputTokens: number };
 }
 
 export interface Attribution {
@@ -347,6 +349,9 @@ export class FallbackExplainer implements Explainer {
   ) {
     this.id = primary.id;
   }
+  get usage() {
+    return this.primary.usage;
+  }
   async explain(input: ExplainInput): Promise<Explanation> {
     // after two failed calls in a run, stop paying for more attempts
     if (this.failures < 2) {
@@ -362,6 +367,7 @@ export class FallbackExplainer implements Explainer {
 }
 
 export class AiSdkExplainer implements Explainer {
+  readonly usage = { inputTokens: 0, outputTokens: 0 };
   constructor(
     readonly id: string,
     private model: unknown,
@@ -386,6 +392,9 @@ export class AiSdkExplainer implements Explainer {
       prompt,
       output: Output.object({ schema: ExplanationSchema }),
     } as any);
+    const u = (res as any).totalUsage ?? (res as any).usage ?? {};
+    this.usage.inputTokens += u.inputTokens ?? 0;
+    this.usage.outputTokens += u.outputTokens ?? 0;
     return (res as any).output as Explanation;
   }
 }

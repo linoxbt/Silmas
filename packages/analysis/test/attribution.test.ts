@@ -57,9 +57,13 @@ describe("attribution verify step (6.6 step 4)", () => {
         warnings: [],
       } as any,
     });
-    const a = await attributeFailure({ evidence, chunks, index, changedChunkIds: new Set(), explainer: new AiSdkExplainer("anthropic/mock", model) });
+    const explainer = new AiSdkExplainer("anthropic/mock", model);
+    const a = await attributeFailure({ evidence, chunks, index, changedChunkIds: new Set(), explainer });
     expect(a.explanation).toEqual(good);
     expect(JSON.stringify(model.doGenerateCalls[0]!.prompt)).toContain("chk_a");
+    // tokens are counted so the run is billed for them (B15), also through the fallback wrapper
+    expect(explainer.usage).toEqual({ inputTokens: 1, outputTokens: 1 });
+    expect(new FallbackExplainer(explainer).usage).toBe(explainer.usage);
   });
   it("annotations go in batches of 50", () => {
     const xs = Array.from({ length: 120 }, (_, i) => ({ path: "a.md", start_line: i, end_line: i, annotation_level: "warning" as const, title: "t", message: "m" }));
