@@ -44,7 +44,9 @@ export default async function SettingsPage({ searchParams }: { searchParams: Pro
   return (
     <Shell>
       <h1>Settings</h1>
-      <p className="sub">{org?.name ?? "Organization"}</p>
+      <p className="sub">
+        {org?.name ?? "Organization"} <span className="mono" title="Organization ID, for support and SILMAS_SHARED_KEY_ORGS">{viewer.orgId}</span>
+      </p>
       {notice && <p className={q.error ? "notice error" : "notice"}>{notice}</p>}
 
       <section className="settings-block" id="github">
