@@ -120,18 +120,31 @@ async function route(deps: GitHubWebhookDeps, event: string, p: any, deliveryId?
     }
     case "check_run": {
       if (p.action !== "rerequested" || p.check_run?.name !== CHECK_RUN_NAME) return { status: 200, action: "ignored" };
-      const pr = p.check_run.pull_requests?.[0];
-      // a re-run with no pull request (GitHub leaves the list empty for forks) only counts as a baseline
-      // when it is for the default branch; anything else would let a fork's commit become the baseline
-      if (!pr && p.check_run.check_suite?.head_branch !== p.repository.default_branch) return { status: 200, action: "ignored_rerun_outside_default_branch" };
+      // A re-run repeats the run that made this check, with that run's kind, PR and fork flag. Nothing
+      // in the payload decides it: GitHub leaves pull_requests empty for forks, and a fork can name its
+      // branch after the default branch, so trusting either would let a fork's commit become a baseline.
+      const original = p.check_run.external_id
+        ? await deps.db.query.runs.findFirst({ where: eq(runs.id, String(p.check_run.external_id)) })
+        : undefined;
+      const ctx = original?.summary as { github?: GitHubRunContext; fork?: boolean } | null | undefined;
+      if (
+        !original ||
+        original.kind !== "pr" ||
+        original.prNumber == null ||
+        ctx?.github?.repo !== p.repository.full_name ||
+        ctx?.github?.installationId !== p.installation.id ||
+        original.headSha !== p.check_run.head_sha
+      )
+        return { status: 200, action: "ignored_unknown_check_run" };
       return startRun(deps, {
         installationId: p.installation.id,
         repo: p.repository.full_name,
         defaultBranch: p.repository.default_branch,
-        headSha: p.check_run.head_sha,
-        baseSha: pr?.base?.sha,
-        prNumber: pr?.number,
-        kind: pr ? "pr" : "baseline",
+        headSha: original.headSha!,
+        baseSha: original.baseSha ?? undefined,
+        prNumber: original.prNumber,
+        kind: "pr",
+        fork: !!ctx?.fork,
         force: true,
         deliveryId,
       });
@@ -271,14 +284,24 @@ async function startRun(deps: GitHubWebhookDeps, s: StartInput): Promise<Webhook
     summary: { github, ...(s.deliveryId ? { deliveryId: s.deliveryId } : {}), ...(s.fork ? { fork: true } : {}) },
   });
   if (s.kind === "pr") {
-    const check = await gh.createCheckRun(s.repo, {
-      name: CHECK_RUN_NAME,
-      head_sha: s.headSha,
-      status: "in_progress",
-      external_id: runId,
-      details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
-      output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
-    });
+    let check: { id: number };
+    try {
+      check = await gh.createCheckRun(s.repo, {
+        name: CHECK_RUN_NAME,
+        head_sha: s.headSha,
+        status: "in_progress",
+        external_id: runId,
+        details_url: deps.appUrl ? `${deps.appUrl.replace(/\/$/, "")}/runs/${runId}` : undefined,
+        output: { title: "Running agent trials", summary: "Silmas is snapshotting the docs and running the impacted tasks." },
+      });
+    } catch (e) {
+      // without a check run, a PR run would spend its budget with nowhere to report: don't run it
+      await deps.db
+        .update(runs)
+        .set({ status: "failed", error: `could not create the GitHub check: ${e instanceof Error ? e.message : String(e)}`, finishedAt: new Date() })
+        .where(eq(runs.id, runId));
+      throw e;
+    }
     github.checkRunId = check.id;
     await deps.db
       .update(runs)

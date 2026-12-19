@@ -16,7 +16,7 @@ export async function cancelRun(db: Db, runId: string) {
 export async function retryRun(db: Db, runId: string) {
   const [row] = await db
     .update(runs)
-    .set({ status: "queued", error: null, finishedAt: null, conclusion: null, leaseOwner: null, leaseUntil: null })
+    .set({ status: "queued", error: null, finishedAt: null, conclusion: null, leaseOwner: null, leaseUntil: null, heartbeatAt: new Date() })
     .where(and(eq(runs.id, runId), eq(runs.status, "failed")))
     .returning();
   return row;

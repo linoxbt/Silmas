@@ -1,4 +1,4 @@
-import { assertPublicUrl, hmacSha256, newId, openSecret, type Kms } from "@silmas/core";
+import { assertPublicUrl, hmacSha256, newId, openSecret, publicFetch, type Kms } from "@silmas/core";
 import { and, eq, webhookAttempts, webhookEndpoints, type Db } from "@silmas/db";
 import type { RunRow } from "./pipeline/context";
 
@@ -65,7 +65,7 @@ export async function deliverRunWebhooks(
       attempt++;
       const ts = Math.floor(Date.now() / 1000);
       try {
-        const res = await (opts.fetchFn ?? fetch)(ep.url, {
+        const res = await (opts.fetchFn ?? publicFetch)(ep.url, {
           method: "POST",
           headers: {
             "content-type": "application/json",

@@ -65,6 +65,22 @@ describe("runs the host stopped", () => {
     expect((await db.query.runs.findFirst({ where: eq(runs.id, ancient.id) }))!.status).toBe("failed");
   });
 
+  it("keeps a long run alive across hand-offs: an old run that lapsed is resumed, not failed in the same pass", async () => {
+    const { orgId, project } = await seedProject(db);
+    const deps = { db, blobs: undefined as never };
+    const old = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const handed = await createRun(deps, { orgId, projectId: project.id, trigger: "api", kind: "pr", repeats: 1 });
+    const twoHoursAgo = new Date(Date.now() - 2 * 60 * 60_000);
+    await db.update(runs).set({ createdAt: twoHoursAgo, status: "running", leaseOwner: "w1", leaseUntil: new Date(Date.now() - 10 * 60_000), continuations: 2 }).where(eq(runs.id, old.id));
+    // handed to a fresh worker 5 minutes ago (ContinueLater), never picked up
+    await db.update(runs).set({ createdAt: twoHoursAgo, status: "queued", heartbeatAt: new Date(Date.now() - 5 * 60_000), continuations: 3 }).where(eq(runs.id, handed.id));
+    const dispatched: string[] = [];
+    await sweepRuns(db, { dispatch: async (id) => void dispatched.push(id) });
+    expect((await db.query.runs.findFirst({ where: eq(runs.id, old.id) }))!.status).toBe("queued");
+    expect((await db.query.runs.findFirst({ where: eq(runs.id, handed.id) }))!.status).toBe("queued");
+    expect(dispatched).toEqual(expect.arrayContaining([old.id, handed.id]));
+  });
+
   it("marks runs left running for over 20 minutes failed, and leaves recent ones alone", async () => {
     const { orgId, project } = await seedProject(db);
     const deps = { db, blobs: undefined as never };

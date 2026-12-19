@@ -30,3 +30,22 @@ describe("webhook deliveries that fail", () => {
     expect((await handleGitHubWebhook(deps, headers, raw)).action).toBe("duplicate");
   });
 });
+
+describe("re-running the Silmas check", () => {
+  it("ignores a check it did not create, even on a branch named after the default branch", async () => {
+    let called = false;
+    const app = { installation: async () => ((called = true), {}) } as never;
+    const deps = { db, app, secret: "whsec", enqueueRun: async () => {} };
+    // a fork PR: GitHub sends no pull_requests, and the fork's branch is called "main"
+    const payload = {
+      action: "rerequested",
+      installation: { id: 424242 },
+      repository: { full_name: "acme/x", default_branch: "main" },
+      check_run: { name: "Silmas / agent integrations", head_sha: "f0rk", external_id: "run_doesnotexist", pull_requests: [], check_suite: { head_branch: "main" } },
+    };
+    const raw = JSON.stringify(payload);
+    const headers = new Headers({ "x-github-event": "check_run", "x-github-delivery": `rerun-${Date.now().toString(36)}`, "x-hub-signature-256": hmacSha256("whsec", raw) });
+    expect((await handleGitHubWebhook(deps, headers, raw)).action).toBe("ignored_unknown_check_run");
+    expect(called).toBe(false);
+  });
+});

@@ -10,6 +10,7 @@
   },
   "dependencies": {
     "@netlify/blobs": "^11.1.13",
+    "undici": "^8.14.1",
     "yaml": "^2.9.1",
     "zod": "^4.6.7"
   },

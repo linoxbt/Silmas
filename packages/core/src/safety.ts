@@ -1,4 +1,6 @@
 import { lookup } from "node:dns/promises";
+import { lookup as lookupCb, type LookupAddress } from "node:dns";
+import { Agent, fetch as undiciFetch } from "undici";
 import { isIP } from "node:net";
 import { isAbsolute, relative, resolve, sep } from "node:path";
 import { onNetlify } from "./blob";
@@ -46,12 +48,42 @@ export function isPrivateAddress(ip: string): boolean {
     );
   }
   if (kind === 6) {
-    const x = ip.toLowerCase();
-    const mapped = /^::ffff:(\d+\.\d+\.\d+\.\d+)$/.exec(x);
-    if (mapped) return isPrivateAddress(mapped[1]!);
-    return x === "::" || x === "::1" || x.startsWith("fc") || x.startsWith("fd") || x.startsWith("fe8") || x.startsWith("fe9") || x.startsWith("fea") || x.startsWith("feb") || x.startsWith("ff");
+    const h = ipv6Hextets(ip);
+    if (!h) return true;
+    const embedded = (hi: number, lo: number) => `${hi >> 8}.${hi & 255}.${lo >> 8}.${lo & 255}`;
+    const zero = (from: number, to: number) => h.slice(from, to).every((x) => x === 0);
+    if (zero(0, 8)) return true; // ::
+    if (zero(0, 7) && h[7] === 1) return true; // ::1
+    if (zero(0, 5) && h[5] === 0xffff) return isPrivateAddress(embedded(h[6]!, h[7]!)); // ::ffff:a.b.c.d (mapped)
+    if (zero(0, 6)) return isPrivateAddress(embedded(h[6]!, h[7]!)); // ::a.b.c.d (compatible)
+    if (zero(0, 4) && h[4] === 0xffff && h[5] === 0) return isPrivateAddress(embedded(h[6]!, h[7]!)); // ::ffff:0:a.b.c.d
+    if (h[0] === 0x64 && h[1] === 0xff9b) return isPrivateAddress(embedded(h[6]!, h[7]!)); // NAT64 64:ff9b::/96 and /48
+    if (h[0] === 0x2002) return isPrivateAddress(embedded(h[1]!, h[2]!)); // 6to4
+    if (h[0] === 0x2001 && h[1] === 0) return true; // Teredo tunnels to anything
+    if (h[0] === 0x2001 && h[1] === 0xdb8) return true; // documentation
+    if (h[0] === 0x100 && zero(1, 4)) return true; // discard 100::/64
+    const top = h[0]!;
+    return (top & 0xfe00) === 0xfc00 || (top & 0xffc0) === 0xfe80 || (top & 0xffc0) === 0xfec0 || (top & 0xff00) === 0xff00;
   }
   return true;
+}
+
+/** The eight 16-bit groups of an IPv6 address (an embedded dotted IPv4 tail included), or null. */
+function ipv6Hextets(ip: string): number[] | null {
+  let x = ip.toLowerCase().replace(/%.*$/, "");
+  const tail = /(\d+)\.(\d+)\.(\d+)\.(\d+)$/.exec(x);
+  if (tail) {
+    const [a, b, c, d] = tail.slice(1).map(Number) as [number, number, number, number];
+    x = x.slice(0, tail.index) + `${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}`;
+  }
+  const halves = x.split("::");
+  if (halves.length > 2) return null;
+  const part = (p: string) => (p ? p.split(":").map((g) => parseInt(g, 16)) : []);
+  const head = part(halves[0]!);
+  const rest = halves.length === 2 ? part(halves[1]!) : [];
+  const fill = halves.length === 2 ? 8 - head.length - rest.length : 0;
+  const out = [...head, ...Array(Math.max(0, fill)).fill(0), ...rest];
+  return out.length === 8 && out.every((n) => Number.isInteger(n) && n >= 0 && n <= 0xffff) ? out : null;
 }
 
 export interface UrlPolicy {
@@ -87,6 +119,39 @@ export async function assertPublicUrl(url: string, policy: UrlPolicy = {}): Prom
   return u;
 }
 
+/**
+ * A connection pool that checks each address again at connect time, the one actually dialled. A host
+ * that resolved to a public address when assertPublicUrl looked can't switch to a private one between
+ * the check and the request (DNS rebinding).
+ */
+let pinnedAgent: Agent | undefined;
+type LookupCb = (err: Error | null, address: string | LookupAddress[], family?: number) => void;
+/** The connect-time lookup: resolves as usual, then refuses if any address is private. */
+export function publicOnlyLookup(dnsLookup: typeof lookupCb = lookupCb) {
+  return (host: string, opts: object, cb: LookupCb) =>
+    dnsLookup(host, { ...opts, all: true, verbatim: true }, (err, addrs) => {
+      if (err) return cb(err, []);
+      const list = addrs as unknown as LookupAddress[];
+      const bad = list.find((a) => isPrivateAddress(a.address));
+      if (bad) return cb(new Error(`private addresses are not allowed: ${host} resolved to ${bad.address}`), []);
+      if ((opts as { all?: boolean }).all) return cb(null, list);
+      return cb(null, list[0]!.address, list[0]!.family);
+    });
+}
+function publicOnlyAgent(): Agent {
+  return (pinnedAgent ??= new Agent({ connect: { lookup: publicOnlyLookup() } as never }));
+}
+
+/**
+ * fetch() for URLs that come from untrusted config, on the hosted service: the URL is checked, and the
+ * connection is pinned to public addresses. Outside hosted mode (or with allowPrivate) it is plain fetch.
+ */
+export async function publicFetch(url: string, init: RequestInit = {}, policy: UrlPolicy = {}): Promise<Response> {
+  await assertPublicUrl(url, policy);
+  if (policy.allowPrivate ?? !hostedMode()) return fetch(url, init);
+  return (await undiciFetch(url, { ...(init as object), dispatcher: publicOnlyAgent() } as never)) as unknown as Response;
+}
+
 export interface SafeFetchOptions extends UrlPolicy {
   fetchFn?: typeof fetch;
   timeoutMs?: number;
@@ -99,13 +164,12 @@ export interface SafeFetchOptions extends UrlPolicy {
  * private hosts. Returns the body text; non-2xx responses throw.
  */
 export async function safeFetchText(url: string, o: SafeFetchOptions = {}): Promise<string> {
-  const fetchFn = o.fetchFn ?? fetch;
   const maxBytes = o.maxBytes ?? 5_000_000;
   let current = url;
   for (let hop = 0; hop < 5; hop++) {
     // injected fetch functions (tests, local fixtures) skip the host check
-    if (!o.fetchFn) await assertPublicUrl(current, o);
-    const res = await fetchFn(current, { ...o.init, redirect: "manual", signal: AbortSignal.timeout(o.timeoutMs ?? 20_000) });
+    const init: RequestInit = { ...o.init, redirect: "manual", signal: AbortSignal.timeout(o.timeoutMs ?? 20_000) };
+    const res = o.fetchFn ? await o.fetchFn(current, init) : await publicFetch(current, init, o);
     if (res.status >= 300 && res.status < 400 && res.headers.get("location")) {
       current = new URL(res.headers.get("location")!, current).toString();
       continue;

@@ -132,7 +132,7 @@ export async function executeRun(runId: string, deps: PipelineDeps, handlers: St
             .where(and(eq(runStages.runId, runId), eq(runStages.stage, stage)));
           const [queued] = await db
             .update(runs)
-            .set({ status: "queued", continuations: sql`${runs.continuations} + 1`, ...release })
+            .set({ status: "queued", continuations: sql`${runs.continuations} + 1`, heartbeatAt: new Date(), ...release })
             .where(and(eq(runs.id, runId), eq(runs.leaseOwner, owner)))
             .returning();
           deps.log?.("run handed to a fresh worker", { runId, stage });

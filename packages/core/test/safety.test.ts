@@ -2,7 +2,7 @@ import { mkdtemp, mkdir, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
-import { assertPublicUrl, hostedMode, insideRoot, isPrivateAddress, loadProjectDir, safeFetchText } from "../src";
+import { assertPublicUrl, hostedMode, insideRoot, isPrivateAddress, loadProjectDir, publicOnlyLookup, safeFetchText } from "../src";
 
 describe("insideRoot", () => {
   it("joins paths that stay inside the checkout", () => {
@@ -86,5 +86,23 @@ describe("loadProjectDir path checks", () => {
   it("refuses a config path outside the checkout", async () => {
     const root = await mkdtemp(join(tmpdir(), "silmas-safety-"));
     await expect(loadProjectDir(root, "../../etc/passwd")).rejects.toThrow(/leaves the repository/);
+  });
+});
+
+describe("IPv6 forms of private addresses (review #3)", () => {
+  it("sees through mapped, compatible, NAT64, 6to4 and Teredo forms", () => {
+    for (const ip of ["::ffff:7f00:1", "::ffff:169.254.169.254", "::127.0.0.1", "::7f00:1", "64:ff9b::a9fe:a9fe", "2002:a9fe:a9fe::1", "2001:0:1::1", "fe80::1", "fd00::1", "::1", "::"])
+      expect(isPrivateAddress(ip), ip).toBe(true);
+    for (const ip of ["2606:4700:4700::1111", "2001:4860:4860::8888", "8.8.8.8"]) expect(isPrivateAddress(ip), ip).toBe(false);
+  });
+  it("refuses at connect time a host that now resolves to a private address (DNS rebinding)", async () => {
+    const fake = ((_h: string, _o: object, cb: (e: null, a: { address: string; family: number }[]) => void) =>
+      cb(null, [{ address: "93.184.216.34", family: 4 }, { address: "::ffff:7f00:1", family: 6 }])) as never;
+    const err = await new Promise<Error | null>((done) => publicOnlyLookup(fake)("rebind.example", { all: true }, (e) => done(e)));
+    expect(err?.message).toMatch(/private addresses are not allowed: rebind.example resolved to ::ffff:7f00:1/);
+    const ok = await new Promise<unknown>((done) =>
+      publicOnlyLookup(((_h: string, _o: object, cb: (e: null, a: { address: string; family: number }[]) => void) => cb(null, [{ address: "93.184.216.34", family: 4 }])) as never)("x", {}, (e, a) => done(e ?? a)),
+    );
+    expect(ok).toBe("93.184.216.34");
   });
 });

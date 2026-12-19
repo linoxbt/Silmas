@@ -88,21 +88,33 @@ export async function sweepRuns(db: Db, o: SweepOptions = {}) {
   const resumed = o.dispatch
     ? await db
         .update(runs)
-        .set({ status: "queued", leaseOwner: null, leaseUntil: null, continuations: sql`${runs.continuations} + 1` })
+        .set({ status: "queued", leaseOwner: null, leaseUntil: null, heartbeatAt: new Date(now), continuations: sql`${runs.continuations} + 1` })
         .where(and(lapsed, lt(runs.continuations, MAX_CONTINUATIONS)))
         .returning({ id: runs.id })
     : [];
+  // A queued run's clock starts when it was last queued or worked on (heartbeatAt is set on every
+  // hand-off, resume and retry), not when it was created: a long run that is handed on several times
+  // stays alive, and one that just resumed above is not failed in the same pass.
+  const lastActive = sql`coalesce(${runs.heartbeatAt}, ${runs.createdAt})`;
   const failed = await db
     .update(runs)
     .set({ status: "failed", error: "the run's worker stopped before it finished (the host's time limit for one worker is 15 minutes)", finishedAt: new Date(now), leaseOwner: null, leaseUntil: null })
-    .where(or(lapsed, and(eq(runs.status, "queued"), lt(runs.createdAt, new Date(now - NEVER_STARTED_MS)), except)))
+    .where(or(lapsed, and(eq(runs.status, "queued"), sql`${lastActive} < ${new Date(now - NEVER_STARTED_MS).toISOString()}::timestamptz`, except)))
     .returning({ id: runs.id });
   for (const r of failed) await reportFailure(db, r.id);
   const waiting = o.dispatch
     ? await db
         .select({ id: runs.id })
         .from(runs)
-        .where(and(eq(runs.status, "queued"), isNull(runs.leaseOwner), lt(runs.createdAt, new Date(now - REDISPATCH_AFTER_MS)), gt(runs.createdAt, new Date(now - NEVER_STARTED_MS)), except))
+        .where(
+          and(
+            eq(runs.status, "queued"),
+            isNull(runs.leaseOwner),
+            sql`${lastActive} < ${new Date(now - REDISPATCH_AFTER_MS).toISOString()}::timestamptz`,
+            sql`${lastActive} > ${new Date(now - NEVER_STARTED_MS).toISOString()}::timestamptz`,
+            except,
+          ),
+        )
     : [];
   const ids = [...new Set([...resumed.map((r) => r.id), ...waiting.map((r) => r.id)])];
   for (const id of ids) await o.dispatch!(id).catch((e) => console.error(`could not dispatch run ${id}`, e));
