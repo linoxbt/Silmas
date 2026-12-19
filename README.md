@@ -209,3 +209,14 @@ Tests need Postgres (`DATABASE_URL`, database `silmas_test` for the API and pipe
   scrubbed environment and the recorder as proxy, which is not a network-level isolation boundary.
 - S3-compatible blob storage (`BLOB_DIR` on disk only), billing, Sentry/PostHog/Resend.
 - Inviting people who are not on a GitHub installation, and removing members from the dashboard.
+- Row-level security in Postgres. Tenancy is enforced in the application layer: every query is scoped to
+  the caller's organization, and the API checks token scopes and project limits.
+- Bundled Prism and oasdiff. Hosted runs use Silmas's built-in mock target and its own spec diff.
+- Semantic embeddings by default. Doc search uses BM25 plus a hashing embedder unless
+  `SILMAS_EMBEDDING_MODEL` is set.
+- Stopping repeats early once a result is settled. The regression test assumes a fixed number of attempts,
+  so every attempt runs.
+- A task editor in the dashboard. Tasks live as YAML in the repository; the API and `silmas tasks` CLI
+  suggest, list, pull and delete drafts.
+- A live golden evaluation on real models. The 6/6 score in `docs/golden-eval.md` comes from the offline
+  reference agents; real Claude and GPT agents have been checked live on one of the six defects.
