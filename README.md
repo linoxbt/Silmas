@@ -26,7 +26,7 @@ tasks: 13 run, 7 reused from baseline
 - [Build specification v1.0](docs/spec/Silmas_Build_Spec_v1.0.pdf)
 - [Amendments for v1.1](docs/spec/amendments-v1.1.md): binding changes to v1.0. Where the two disagree, the
   amendments win.
-- [Golden suite evaluation](docs/golden-eval.md): the latest score against the seeded defects.
+- [Golden suite evaluation](docs/golden-eval.md): the latest score against the seeded defects, measured with the offline reference agents (a pipeline test, not a measurement of real models).
 - [Demo video](docs/submission/silmas-demo.mp4) and [submission document](docs/submission/Silmas-submission.pdf).
 
 ## How a run works

@@ -108,6 +108,12 @@ export function goldenMarkdown(r: GoldenReport) {
   const lines = [
     "# Golden suite evaluation",
     "",
+    "> **What this measures.** These numbers come from Silmas's offline reference agents: scripted stand-ins that",
+    "> read the docs and act on what they say, so every run is free and repeatable. They test the pipeline (ingest,",
+    "> verification, statistics, attribution and reporting) end to end. They are not a measurement of how often real",
+    "> models trip over these defects. On real Claude and GPT agents, Silmas has been checked live on one of them",
+    "> (the renamed `customer_name` field), not yet on all six.",
+    "",
     `Detected ${t.detected}/${t.defects} defects, attributed ${t.attributed}/${t.defects} to the right passage. Task recall ${(t.taskRecall * 100).toFixed(0)}%, precision ${(t.taskPrecision * 100).toFixed(0)}%, ${t.falsePositiveTasks} false-positive gating tasks. Clean run: ${r.clean.conclusion}${r.clean.gating.length ? ` (gating: ${r.clean.gating.join(", ")})` : ""}.`,
     "",
     "| Defect | Detected | Verdict | Missed tasks | Extra tasks | File | Heading | Quote | Attributed to |",
